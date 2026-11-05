@@ -51,9 +51,14 @@ export default function OnboardingModal() {
 
       if (result && result.success) {
         updateMT5Account({
-          broker: activeBroker,
-          server: formData.server,
-          accountNumber: formData.accountNumber,
+          broker: result.data?.broker || activeBroker,
+          server: result.data?.server || formData.server,
+          accountNumber: result.data?.accountNumber || formData.accountNumber,
+          balance: result.data?.balance ?? 0,
+          equity: result.data?.equity ?? 0,
+          margin: result.data?.margin ?? 0,
+          freeMargin: result.data?.freeMargin ?? 0,
+          totalPnL: result.data?.totalPnL ?? 0,
           isConnected: true
         });
         setIsOnboarded(true);

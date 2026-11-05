@@ -11,14 +11,14 @@ const INITIAL_STATE = {
   toastMessage: null,
   mt5Account: {
     isConnected: false,
-    broker: 'Exness',
-    server: 'Exness-MT5Real',
-    accountNumber: '4821092',
-    balance: 10500.00,
-    equity: 10845.50,
-    margin: 420.00,
-    freeMargin: 10425.50,
-    totalPnL: 345.50,
+    broker: '',
+    server: '',
+    accountNumber: '',
+    balance: 0.00,
+    equity: 0.00,
+    margin: 0.00,
+    freeMargin: 0.00,
+    totalPnL: 0.00,
   },
   riskSettings: {
     mode: 'equity_percent', // 'equity_percent' | 'fixed_lot'
