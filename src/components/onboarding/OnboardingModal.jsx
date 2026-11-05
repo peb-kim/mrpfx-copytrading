@@ -14,7 +14,7 @@ const COMMON_BROKERS = [
 ];
 
 export default function OnboardingModal() {
-  const { isModalOpen, setIsModalOpen, wizardStep, setWizardStep, updateMT5Account, setIsOnboarded, setToastMessage } = useCopyTrading();
+  const { state, isModalOpen, setIsModalOpen, wizardStep, setWizardStep, updateMT5Account, setIsOnboarded, setToastMessage } = useCopyTrading();
 
   const [formData, setFormData] = useState({
     broker: 'Exness',
@@ -75,7 +75,9 @@ export default function OnboardingModal() {
         broker: activeBroker,
         server: formData.server,
         accountNumber: formData.accountNumber,
-        password: formData.password
+        password: formData.password,
+        riskSettings: state.riskSettings,           // Pass current risk guardrails
+        tradePreferences: state.tradePreferences,   // Pass allowed asset preferences
       });
 
       if (result && result.success) {
