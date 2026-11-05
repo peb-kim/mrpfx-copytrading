@@ -5,13 +5,15 @@ export default async function handler(req, res) {
   
     const { broker, server, accountNumber, password } = req.body;
     const token = process.env.META_API_TOKEN;
+    // Fall back to default global URL if META_API_URL isn't explicitly set in Vercel
+    const baseUrl = process.env.META_API_URL || 'https://api-client.metaapi.cloud';
   
     if (!token) {
       return res.status(500).json({ message: 'Server missing MetaApi token in Vercel environment' });
     }
   
     try {
-      const response = await fetch('https://api-client.metaapi.cloud/provisioning/v1/accounts', {
+      const response = await fetch(`${baseUrl}/provisioning/v1/accounts`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -53,7 +55,6 @@ export default async function handler(req, res) {
       });
   
     } catch (err) {
-      // Log exact error to Vercel Logs for quick debugging
       console.error('MetaApi Fetch Error:', err);
       return res.status(500).json({ message: `Connection error: ${err.message || 'Unable to reach MetaApi server.'}` });
     }
