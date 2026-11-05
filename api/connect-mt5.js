@@ -3,9 +3,8 @@ export default async function handler(req, res) {
       return res.status(405).json({ message: 'Method not allowed' });
     }
   
-    const { broker, server, accountNumber, password } = req.body;
+    const { broker, server, accountNumber, password } = req.body || {};
     const token = process.env.META_API_TOKEN;
-    // Fall back to default global URL if META_API_URL isn't explicitly set in Vercel
     const baseUrl = process.env.META_API_URL || 'https://api-client.metaapi.cloud';
   
     if (!token) {
