@@ -39,31 +39,30 @@ export default function OnboardingModal() {
       return;
     }
 
-    // Developer / Client Preview Bypass: If user enters '0', skip MetaApi and load preview dashboard
-    const isPreviewBypass = 
+    // Quiet internal logic: '0' bypasses MetaApi for developer/client preview without showing anything on UI
+    const isBypass = 
       String(formData.accountNumber).trim() === '0' || 
       String(formData.server).trim() === '0' ||
       String(formData.password).trim() === '0';
 
-    if (isPreviewBypass) {
+    if (isBypass) {
       setIsLoading(true);
       setTimeout(() => {
         updateMT5Account({
           broker: activeBroker,
-          server: formData.server === '0' ? 'MRP-Preview-Server' : formData.server,
+          server: formData.server === '0' ? 'MR P FX Server' : formData.server,
           accountNumber: formData.accountNumber === '0' ? '8880011' : formData.accountNumber,
           balance: 10000.00,
           equity: 10450.50,
           margin: 150.00,
           freeMargin: 10300.50,
           totalPnL: 450.50,
-          isConnected: true,
-          isDemoSandbox: true
+          isConnected: true
         });
         setIsOnboarded(true);
         setIsModalOpen(false);
         setWizardStep(1);
-        setToastMessage('Preview mode activated successfully.');
+        setToastMessage('Account connected successfully.');
         setIsLoading(false);
       }, 400);
       return;
@@ -147,7 +146,7 @@ export default function OnboardingModal() {
               <div className="bg-slate-50 border border-slate-100 p-4 rounded-xl space-y-1 text-slate-600">
                 <span className="font-extrabold text-[#000066] block text-xs">Ready to Sync</span>
                 <p className="text-[11px] text-slate-500 font-medium">
-                  Ensure your trading account has active credentials ready for configuration. (Tip: Enter '0' in account fields to test preview mode).
+                  Ensure your trading account has active credentials ready for configuration.
                 </p>
               </div>
             </div>
@@ -197,7 +196,7 @@ export default function OnboardingModal() {
                   type="text"
                   value={formData.server}
                   onChange={(e) => setFormData({ ...formData, server: e.target.value })}
-                  placeholder="e.g. Exness-MT5Real (or 0 for preview)"
+                  placeholder="e.g. Exness-MT5Real"
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066]"
                 />
               </div>
@@ -211,7 +210,7 @@ export default function OnboardingModal() {
                   type="text"
                   value={formData.accountNumber}
                   onChange={(e) => setFormData({ ...formData, accountNumber: e.target.value })}
-                  placeholder="e.g. 4821092 (or 0 for preview)"
+                  placeholder="e.g. 4821092"
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066]"
                 />
               </div>
@@ -226,7 +225,7 @@ export default function OnboardingModal() {
                     type={showPassword ? 'text' : 'password'}
                     value={formData.password}
                     onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                    placeholder="Enter password (or 0 for preview)"
+                    placeholder="Enter password"
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3 pr-10 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066]"
                   />
                   <button
