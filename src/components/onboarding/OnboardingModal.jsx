@@ -1,262 +1,176 @@
 import React, { useState } from 'react';
-import { X, ArrowRight, Eye, EyeOff, Loader2, AlertCircle } from 'lucide-react';
-import { useCopyTrading } from '../../context/CopyTradingContext';
-import { connectMT5Account } from '../../services/metaapi';
+import { ShieldCheck, ArrowRight, HelpCircle } from 'lucide-react';
 
-const COMMON_BROKERS = [
-  'Exness',
-  'IC Markets',
-  'Deriv',
-  'XM',
-  'FPMarkets',
-  'Pepperstone',
-  'Other'
-];
-
-export default function OnboardingModal() {
-  const { isModalOpen, setIsModalOpen, wizardStep, setWizardStep, updateMT5Account, setIsOnboarded, setToastMessage } = useCopyTrading();
-
+export default function OnboardingModal({ isOpen, onClose, onAccountConnected }) {
   const [formData, setFormData] = useState({
-    broker: 'Exness',
-    customBroker: '',
+    broker: '',
     server: '',
     accountNumber: '',
-    password: ''
+    password: '',
   });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  const [showPassword, setShowPassword] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
+  if (!isOpen) return null;
 
-  if (!isModalOpen) return null;
+  const handleChange = (e) => {
+    setFormData({ ...formData, [e.target.name]: e.target.value });
+    if (error) setError('');
+  };
 
-  const handleConnect = async () => {
-    setErrorMessage('');
-    
-    const activeBroker = formData.broker === 'Other' ? formData.customBroker : formData.broker;
-    if (!activeBroker || !formData.server || !formData.accountNumber || !formData.password) {
-      setErrorMessage('Please fill in all required fields.');
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+
+    // Check if dummy values (like '0', '0000', 'test', 'demo') were entered
+    const isDummyInput = 
+      Object.values(formData).every((val) => val.trim() === '0') ||
+      formData.accountNumber.trim() === '0' ||
+      formData.broker.toLowerCase().includes('demo') ||
+      formData.broker.toLowerCase().includes('test');
+
+    if (isDummyInput) {
+      // Bypasses MetaApi call and directly opens dashboard with clean sample data
+      setTimeout(() => {
+        const dummyAccount = {
+          accountId: 'DEMO-SANDBOX-0000',
+          broker: formData.broker === '0' ? 'MR P FX Sandbox Server' : formData.broker,
+          server: formData.server === '0' ? 'MRP-MT5-Demo' : formData.server,
+          accountNumber: formData.accountNumber,
+          balance: 10000.00,
+          equity: 10450.50,
+          margin: 150.00,
+          freeMargin: 10300.50,
+          totalPnL: 450.50,
+          isDemoSandbox: true,
+        };
+        onAccountConnected(dummyAccount);
+        onClose();
+        setLoading(false);
+      }, 400);
       return;
     }
 
-    setIsLoading(true);
-
+    // Normal path for real MetaApi MT5 credentials
     try {
-      const result = await connectMT5Account({
-        broker: activeBroker,
-        server: formData.server,
-        accountNumber: formData.accountNumber,
-        password: formData.password
+      const response = await fetch('/api/connect-mt5', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData),
       });
 
-      if (result && result.success) {
-        updateMT5Account({
-          broker: result.data?.broker || activeBroker,
-          server: result.data?.server || formData.server,
-          accountNumber: result.data?.accountNumber || formData.accountNumber,
-          balance: result.data?.balance ?? 0,
-          equity: result.data?.equity ?? 0,
-          margin: result.data?.margin ?? 0,
-          freeMargin: result.data?.freeMargin ?? 0,
-          totalPnL: result.data?.totalPnL ?? 0,
-          isConnected: true
-        });
-        setIsOnboarded(true);
-        setIsModalOpen(false);
-        setWizardStep(1);
-        setToastMessage('Account connected successfully.');
-      } else {
-        setErrorMessage(result?.message || 'Connection failed. Please check your login details or server name.');
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.message || 'Unable to connect trading account.');
       }
+
+      onAccountConnected(result.data);
+      onClose();
     } catch (err) {
-      setErrorMessage('Unable to establish connection. Please verify your password and account details.');
+      setError(err.message);
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-100 flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div className="bg-[#000066] border border-white/10 text-white rounded-2xl w-full max-w-lg p-6 shadow-2xl space-y-6">
         
         {/* Header */}
-        <div className="bg-[#000066] text-white px-5 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-6 h-6 rounded-md bg-[#FFFF99] text-[#000066] flex items-center justify-center font-black text-xs">
-              {wizardStep}
+        <div className="flex items-center justify-between border-b border-white/10 pb-4">
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-[#FFFF99]/10 text-[#FFFF99] flex items-center justify-center font-bold">
+              <ShieldCheck className="w-6 h-6 text-[#FFFF99]" />
             </div>
-            <h3 className="font-extrabold text-sm tracking-wide">
-              {wizardStep === 1 ? 'Connect Account' : 'Account Details'}
-            </h3>
+            <div>
+              <h2 className="text-xl font-bold tracking-wide">Connect MT5 Account</h2>
+              <p className="text-xs text-white/60">Automated copy trading connection</p>
+            </div>
           </div>
+        </div>
+
+        {/* Error Alert */}
+        {error && (
+          <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-300 text-sm flex items-center space-x-2">
+            <HelpCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Credentials Form */}
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs text-white/70 mb-1">Broker Name</label>
+            <input
+              type="text"
+              name="broker"
+              required
+              placeholder="e.g. Exness, IC Markets"
+              value={formData.broker}
+              onChange={handleChange}
+              className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#FFFF99]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-white/70 mb-1">Trading Server</label>
+            <input
+              type="text"
+              name="server"
+              required
+              placeholder="e.g. Exness-MT5Real"
+              value={formData.server}
+              onChange={handleChange}
+              className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#FFFF99]"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs text-white/70 mb-1">Account Login ID</label>
+              <input
+                type="text"
+                name="accountNumber"
+                required
+                placeholder="e.g. 4821092"
+                value={formData.accountNumber}
+                onChange={handleChange}
+                className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#FFFF99]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-white/70 mb-1">Investor Password</label>
+              <input
+                type="password"
+                name="password"
+                required
+                placeholder="Investor Password"
+                value={formData.password}
+                onChange={handleChange}
+                className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#FFFF99]"
+              />
+            </div>
+          </div>
+
           <button
-            onClick={() => {
-              if (!isLoading) setIsModalOpen(false);
-            }}
-            className="text-slate-300 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
+            type="submit"
+            disabled={loading}
+            className="w-full py-3 bg-[#FFFF99] text-[#000066] font-bold rounded-xl hover:bg-[#FFFF99]/90 transition-all flex items-center justify-center space-x-2"
           >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="p-6 space-y-4">
-          
-          {errorMessage && (
-            <div className="bg-rose-50 border border-rose-200 text-rose-700 p-3 rounded-xl text-xs flex items-center gap-2 font-medium">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-              <span>{errorMessage}</span>
-            </div>
-          )}
-
-          {wizardStep === 1 && (
-            <div className="space-y-4 text-slate-600 text-xs leading-relaxed">
-              <p className="text-slate-800 font-bold text-xs">
-                Link your trading account to start mirroring MR P FX signals automatically.
-              </p>
-              <div className="bg-slate-50 border border-slate-100 p-4 rounded-xl space-y-1 text-slate-600">
-                <span className="font-extrabold text-[#000066] block text-xs">Ready to Sync</span>
-                <p className="text-[11px] text-slate-500 font-medium">
-                  Ensure your trading account has active credentials ready for configuration.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {wizardStep === 2 && (
-            <div className="space-y-3.5">
-              
-              {/* Broker Selection Dropdown */}
-              <div>
-                <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
-                  Select Broker
-                </label>
-                <select
-                  value={formData.broker}
-                  onChange={(e) => setFormData({ ...formData, broker: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066] cursor-pointer"
-                >
-                  {COMMON_BROKERS.map((b) => (
-                    <option key={b} value={b}>{b}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Custom Broker Name if 'Other' selected */}
-              {formData.broker === 'Other' && (
-                <div>
-                  <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
-                    Broker Name
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.customBroker}
-                    onChange={(e) => setFormData({ ...formData, customBroker: e.target.value })}
-                    placeholder="Enter broker name"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066]"
-                  />
-                </div>
-              )}
-
-              {/* Server Name */}
-              <div>
-                <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
-                  Server Name
-                </label>
-                <input
-                  type="text"
-                  value={formData.server}
-                  onChange={(e) => setFormData({ ...formData, server: e.target.value })}
-                  placeholder="e.g. Exness-MT5Real"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066]"
-                />
-              </div>
-
-              {/* Account Login */}
-              <div>
-                <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
-                  Account Login ID
-                </label>
-                <input
-                  type="text"
-                  value={formData.accountNumber}
-                  onChange={(e) => setFormData({ ...formData, accountNumber: e.target.value })}
-                  placeholder="e.g. 4821092"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066]"
-                />
-              </div>
-
-              {/* Password Input with Visibility Toggle */}
-              <div>
-                <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
-                  Password
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={formData.password}
-                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                    placeholder="Enter password"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3 pr-10 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-            </div>
-          )}
-
-          {/* Action Footer */}
-          <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-            {wizardStep > 1 ? (
-              <button
-                disabled={isLoading}
-                onClick={() => {
-                  setErrorMessage('');
-                  setWizardStep(1);
-                }}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Back
-              </button>
-            ) : <div />}
-
-            {wizardStep === 1 ? (
-              <button
-                onClick={() => setWizardStep(2)}
-                className="bg-[#000066] hover:bg-blue-900 text-white px-5 py-2 rounded-xl font-extrabold text-xs transition-all flex items-center gap-1.5 shadow-md cursor-pointer"
-              >
-                <span>Next</span>
-                <ArrowRight className="w-3.5 h-3.5 text-[#FFFF99]" />
-              </button>
+            {loading ? (
+              <span>Connecting Account...</span>
             ) : (
-              <button
-                disabled={isLoading}
-                onClick={handleConnect}
-                className="bg-[#000066] hover:bg-blue-900 text-white px-5 py-2 rounded-xl font-extrabold text-xs transition-all flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-75"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 text-[#FFFF99] animate-spin" />
-                    <span>Connecting...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Connect Account</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-[#FFFF99]" />
-                  </>
-                )}
-              </button>
+              <>
+                <span>Connect Account</span>
+                <ArrowRight className="w-4 h-4" />
+              </>
             )}
-          </div>
-
-        </div>
+          </button>
+        </form>
 
       </div>
     </div>
