@@ -5,14 +5,20 @@ export default async function handler(req, res) {
   
     const { broker, server, accountNumber, password } = req.body || {};
     const token = process.env.META_API_TOKEN;
-    const baseUrl = process.env.META_API_URL || 'https://api-client.metaapi.cloud';
+    
+    // Use the official MetaApi provisioning domain, or allow an override via environment variables
+    const baseUrl = process.env.META_API_URL || 'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai';
   
     if (!token) {
-      return res.status(500).json({ message: 'Server missing MetaApi token in Vercel environment' });
+      return res.status(500).json({ 
+        message: 'Server configuration error: META_API_TOKEN is missing in Vercel environment variables.' 
+      });
     }
   
     try {
-      const response = await fetch(`${baseUrl}/provisioning/v1/accounts`, {
+      const url = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
+      
+      const apiRes = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -30,31 +36,33 @@ export default async function handler(req, res) {
         }),
       });
   
-      const data = await response.json();
+      const responseData = await apiRes.json();
   
-      if (!response.ok) {
-        return res.status(response.status).json({
-          message: data.message || 'MetaTrader connection failed. Check your login details or server name.',
+      if (!apiRes.ok) {
+        return res.status(apiRes.status).json({
+          message: responseData.message || 'MetaTrader connection failed. Please check your login credentials or server name.'
         });
       }
   
       return res.status(200).json({
         success: true,
         data: {
-          accountId: data.id,
+          accountId: responseData.id,
           broker,
           server,
           accountNumber,
-          balance: data.balance || 0,
-          equity: data.equity || 0,
-          margin: data.margin || 0,
-          freeMargin: data.freeMargin || 0,
+          balance: responseData.balance || 0,
+          equity: responseData.equity || 0,
+          margin: responseData.margin || 0,
+          freeMargin: responseData.freeMargin || 0,
           totalPnL: 0,
         }
       });
   
     } catch (err) {
-      console.error('MetaApi Fetch Error:', err);
-      return res.status(500).json({ message: `Connection error: ${err.message || 'Unable to reach MetaApi server.'}` });
+      console.error('MetaApi Provisioning Error:', err);
+      return res.status(502).json({ 
+        message: `Network failure connecting to MetaApi server: ${err.message || 'fetch failed'}` 
+      });
     }
   }
