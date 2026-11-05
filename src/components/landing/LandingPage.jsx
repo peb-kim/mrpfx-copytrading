@@ -23,7 +23,7 @@ export default function LandingPage() {
 
         {/* Value Proposition */}
         <p className="text-slate-600 text-sm sm:text-base max-w-xl leading-relaxed font-medium">
-          Connect your account seamlessly to mirror master market executions in real-time with full risk autonomy and instant sync.
+          Connect your account seamlessly to copy master market executions in real-time with full risk autonomy and no delays.
         </p>
 
         {/* Primary Call to Action */}
@@ -42,10 +42,10 @@ export default function LandingPage() {
           <div className="bg-slate-50 border border-slate-100 p-5 rounded-2xl space-y-2">
             <div className="flex items-center gap-2 text-[#000066] font-extrabold text-xs">
               <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600" />
-              <span>Instant Synchronisation</span>
+              <span>Instant Executions</span>
             </div>
             <p className="text-xs text-slate-500 font-medium leading-relaxed">
-              Trades are mirrored immediately upon master execution to minimize slippage.
+              Trades are copied instantly, no delays or slippages.
             </p>
           </div>
 
@@ -55,17 +55,17 @@ export default function LandingPage() {
               <span>Full Risk Protection</span>
             </div>
             <p className="text-xs text-slate-500 font-medium leading-relaxed">
-              Maintain total control over your equity percentages and overall daily limits.
+              Maintain total control over your equity percentages and overall daily limits (Risk management).
             </p>
           </div>
 
           <div className="bg-slate-50 border border-slate-100 p-5 rounded-2xl space-y-2">
             <div className="flex items-center gap-2 text-[#000066] font-extrabold text-xs">
               <Zap className="w-4.5 h-4.5 text-amber-500" />
-              <span>Automated Setup</span>
+              <span>Fully Automated</span>
             </div>
             <p className="text-xs text-slate-500 font-medium leading-relaxed">
-              Simple guided linking process gets your dashboard active in under two minutes.
+              Fully hands free trading. No experience needed.
             </p>
           </div>
         </div>

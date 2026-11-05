@@ -19,7 +19,7 @@ export default function ActionToolbar() {
             {isCopying ? 'Copying Active' : 'Copying Stopped'}
           </h4>
           <p className="text-[11px] text-slate-500 font-medium">
-            {isCopying ? 'Mirrored master signals are executing on your account.' : 'No trades are currently being copied.'}
+            {isCopying ? 'Trades are executing on your account.' : 'No trades are currently being copied.'}
           </p>
         </div>
       </div>

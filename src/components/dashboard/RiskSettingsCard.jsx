@@ -12,8 +12,8 @@ export default function RiskSettingsCard() {
           <Sliders className="w-6 h-6" />
         </div>
         <div>
-          <h3 className="font-extrabold text-sm text-slate-900">Risk Guardrails</h3>
-          <p className="text-xs text-slate-500 font-semibold">Configure allocation & safety limits</p>
+          <h3 className="font-extrabold text-sm text-slate-900">Risk Settings</h3>
+          <p className="text-xs text-slate-500 font-semibold">Set risk rules for copying my trades.</p>
         </div>
       </div>
 

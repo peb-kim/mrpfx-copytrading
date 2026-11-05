@@ -74,7 +74,7 @@ export function CopyTradingProvider({ children }) {
 
     // Developer/Client preview sandbox bypass check
     if (state.mt5Account.accountNumber === '8880011') {
-      if (!isSilent) setToastMessage('Account data synchronized successfully.');
+      if (!isSilent) setToastMessage('Account synced successfully.');
       return;
     }
 
@@ -99,7 +99,7 @@ export function CopyTradingProvider({ children }) {
             totalPnL: result.data.totalPnL ?? prev.mt5Account.totalPnL,
           },
         }));
-        if (!isSilent) setToastMessage('Account data synchronized successfully.');
+        if (!isSilent) setToastMessage('Account synced successfully.');
       }
     } catch (err) {
       console.error('Account sync error:', err);
@@ -154,7 +154,7 @@ export function CopyTradingProvider({ children }) {
       }
     }
 
-    setToastMessage('Risk guardrails updated and saved.');
+    setToastMessage('Risk settings updated.');
   };
 
   const cancelRiskChanges = () => {
@@ -168,7 +168,7 @@ export function CopyTradingProvider({ children }) {
       ...prev,
       tradePreferences: { ...prev.tradePreferences, ...newPrefs },
     }));
-    setToastMessage('Allowed asset preferences updated.');
+    setToastMessage('Pairs updated.');
   };
 
   return (

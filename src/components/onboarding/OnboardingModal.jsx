@@ -143,12 +143,12 @@ export default function OnboardingModal() {
           {wizardStep === 1 && (
             <div className="space-y-4 text-slate-600 text-xs leading-relaxed">
               <p className="text-slate-800 font-bold text-xs">
-                Link your trading account to start mirroring MR P FX signals automatically.
+                Link your trading account to start copying MR P FX signals automatically.
               </p>
               <div className="bg-slate-50 border border-slate-100 p-4 rounded-xl space-y-1 text-slate-600">
-                <span className="font-extrabold text-[#000066] block text-xs">Ready to Sync</span>
+                <span className="font-extrabold text-[#000066] block text-xs">Ready to Start!</span>
                 <p className="text-[11px] text-slate-500 font-medium">
-                  Ensure your trading account has active credentials ready for configuration.
+                  Let your MT5 account execute my verified VIP trades instantly - with built-in risk management. Your account remains fully secure. No withdrawal access needed. You can disconnect anytime.
                 </p>
               </div>
             </div>

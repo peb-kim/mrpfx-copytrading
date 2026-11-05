@@ -101,7 +101,7 @@ export default function ConnectedAccountCard() {
 
           <div className="bg-emerald-50/60 p-2.5 sm:p-3 rounded-xl border border-emerald-100 flex flex-col justify-center">
             <span className="text-[10px] font-extrabold text-emerald-700 uppercase tracking-wider block mb-0.5">
-              Total Profit
+              Total PnL
             </span>
             <span className={`text-[11px] sm:text-xs md:text-sm font-black flex items-center gap-0.5 tracking-tight leading-snug ${
               pnlValue >= 0 ? 'text-emerald-700' : 'text-rose-700'

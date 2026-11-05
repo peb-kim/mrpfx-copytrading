@@ -96,7 +96,7 @@ export default async function handler(req, res) {
           } else if (rawMsg.includes('top up') || rawMsg.includes('subscription') || rawMsg.includes('limit') || rawMsg.includes('quota')) {
             userFriendlyMessage = 'Connection service is currently undergoing routine maintenance. Please try again in a few minutes or contact support.';
           } else if (provisionRes.status === 400) {
-            userFriendlyMessage = 'Account details could not be verified. Please check your account login, password, and server name.';
+            userFriendlyMessage = 'Account details could not be verified. Please check your account credentials.';
           }
   
           return res.status(400).json({ message: userFriendlyMessage });
@@ -105,7 +105,7 @@ export default async function handler(req, res) {
         subscriberAccountId = accountData.id;
       }
   
-      // 2. Link account as subscriber to Master Strategy with Risk Scaling & Instrument Filters
+      // 2. Link account as subscriber to Master Strategy with Risk Scaling & Instrument/Direction Filters
       if (strategyId) {
         try {
           const copyTradingUrl = `https://copy-factory-api-v1.agiliumtrade.agiliumtrade.ai/users/current/strategies/${strategyId}/subscriptions`;
@@ -114,6 +114,13 @@ export default async function handler(req, res) {
           const allowedSymbolsList = tradePreferences?.allowedSymbols
             ? Object.keys(tradePreferences.allowedSymbols).filter((sym) => tradePreferences.allowedSymbols[sym])
             : undefined;
+
+          // Map trade direction preference to CopyFactory allowedSides
+          const allowedSidesList = tradePreferences?.tradeDirection === 'buy_only'
+            ? ['buy']
+            : tradePreferences?.tradeDirection === 'sell_only'
+            ? ['sell']
+            : ['buy', 'sell'];
   
           // Map risk settings to CopyFactory specifications
           const subscriptionPayload = {
@@ -124,6 +131,7 @@ export default async function handler(req, res) {
             fixedVolume: riskSettings?.mode === 'fixed_lot' ? Number(riskSettings.fixedLotSize || 0.10) : undefined,
             maxRisk: riskSettings?.maxOverallLoss ? Number(riskSettings.maxOverallLoss) / 100 : 0.10,
             includedSymbols: allowedSymbolsList && allowedSymbolsList.length > 0 ? allowedSymbolsList : undefined,
+            allowedSides: allowedSidesList,
           };
   
           const subRes = await fetch(copyTradingUrl, {
