@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 
 const CopyTradingContext = createContext(null);
 
+const STORAGE_KEY = 'mrpfx_copy_state_v1';
+
 const INITIAL_STATE = {
   isOnboarded: false,
   isModalOpen: false,
@@ -20,6 +22,7 @@ const INITIAL_STATE = {
     freeMargin: 0.00,
     totalPnL: 0.00,
     metaAccountId: null,
+    subscriptionId: null,
   },
   riskSettings: {
     mode: 'equity_percent', // 'equity_percent' | 'fixed_lot'
@@ -29,6 +32,7 @@ const INITIAL_STATE = {
     maxOverallLoss: 10.0,
   },
   tradePreferences: {
+    tradeDirection: 'both',
     allowedSymbols: {
       XAUUSD: true,
       US30: true,
@@ -36,19 +40,47 @@ const INITIAL_STATE = {
       BTCUSD: true,
     },
   },
-  tradeHistory: [
-    { id: 'TRD-9081', symbol: 'XAUUSD', type: 'BUY', lots: 0.50, openPrice: 2650.10, closePrice: 2662.40, profit: 615.00, status: 'CLOSED', timestamp: '2026-11-04 14:32' },
-    { id: 'TRD-9082', symbol: 'US30', type: 'SELL', lots: 0.20, openPrice: 42100.00, closePrice: 41950.00, profit: 300.00, status: 'CLOSED', timestamp: '2026-11-04 16:10' },
-    { id: 'TRD-9083', symbol: 'USTEC', type: 'BUY', lots: 0.10, openPrice: 20150.00, closePrice: 20110.00, profit: -40.00, status: 'CLOSED', timestamp: '2026-11-05 09:15' },
-    { id: 'TRD-9084', symbol: 'BTCUSD', type: 'BUY', lots: 0.05, openPrice: 71200.00, currentPrice: 72450.00, profit: 62.50, status: 'OPEN', timestamp: '2026-11-05 09:40' },
-  ],
+  tradeHistory: [],
 };
 
 export function CopyTradingProvider({ children }) {
-  const [state, setState] = useState(INITIAL_STATE);
-  const [pendingRiskSettings, setPendingRiskSettings] = useState(INITIAL_STATE.riskSettings);
+  // Load persisted state from localStorage on mount to prevent reset on browser refresh
+  const [state, setState] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...INITIAL_STATE,
+          ...parsed,
+          // Ensure flags are correctly aligned if account was previously connected
+          isOnboarded: Boolean(parsed?.mt5Account?.isConnected),
+        };
+      }
+    } catch (e) {
+      console.error('Failed to load saved state from localStorage:', e);
+    }
+    return INITIAL_STATE;
+  });
+
+  const [pendingRiskSettings, setPendingRiskSettings] = useState(state.riskSettings);
   const [isRiskDirty, setIsRiskDirty] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+
+  // Persist essential state changes to localStorage automatically
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        isOnboarded: state.isOnboarded,
+        isCopying: state.isCopying,
+        mt5Account: state.mt5Account,
+        riskSettings: state.riskSettings,
+        tradePreferences: state.tradePreferences,
+      }));
+    } catch (e) {
+      console.error('Failed to save state to localStorage:', e);
+    }
+  }, [state.isOnboarded, state.isCopying, state.mt5Account, state.riskSettings, state.tradePreferences]);
 
   const setToastMessage = (msg) => setState((prev) => ({ ...prev, toastMessage: msg }));
   const setIsOnboarded = (status) => setState((prev) => ({ ...prev, isOnboarded: status }));
@@ -64,15 +96,16 @@ export function CopyTradingProvider({ children }) {
   const updateMT5Account = (details) => {
     setState((prev) => ({
       ...prev,
+      isOnboarded: true,
       mt5Account: { ...prev.mt5Account, ...details, isConnected: true },
     }));
   };
 
-  // Sync account data from backend / MetaApi
+  // Sync true account data from backend / MetaApi
   const syncAccountData = useCallback(async (isSilent = false) => {
     if (!state.mt5Account.isConnected || !state.mt5Account.accountNumber) return;
 
-    // Developer/Client preview sandbox bypass check
+    // Sandbox bypass check
     if (state.mt5Account.accountNumber === '8880011') {
       if (!isSilent) setToastMessage('Account synced successfully.');
       return;
@@ -83,7 +116,7 @@ export function CopyTradingProvider({ children }) {
     }
 
     try {
-      const endpoint = `/api/connect-mt5?accountNumber=${state.mt5Account.accountNumber}`;
+      const endpoint = `/api/connect-mt5?accountNumber=${encodeURIComponent(state.mt5Account.accountNumber)}`;
       const response = await fetch(endpoint);
       const result = await response.json();
 
@@ -114,7 +147,6 @@ export function CopyTradingProvider({ children }) {
   useEffect(() => {
     if (!state.mt5Account?.isConnected || state.mt5Account?.accountNumber === '8880011') return;
 
-    // Trigger silent background poll every 10 seconds
     const intervalId = setInterval(() => {
       syncAccountData(true);
     }, 10000);
@@ -136,7 +168,6 @@ export function CopyTradingProvider({ children }) {
     setIsRiskDirty(false);
     setShowConfirmModal(false);
 
-    // Sync updated risk settings to MetaApi CopyFactory if account is connected
     if (state.mt5Account.isConnected && state.mt5Account.accountNumber !== '8880011') {
       try {
         await fetch('/api/connect-mt5', {
@@ -145,6 +176,8 @@ export function CopyTradingProvider({ children }) {
           body: JSON.stringify({
             action: 'update_risk',
             accountNumber: state.mt5Account.accountNumber,
+            subscriberSubscriptionId: state.mt5Account.subscriptionId,
+            metaAccountId: state.mt5Account.metaAccountId,
             riskSettings: updatedRisk,
             tradePreferences: state.tradePreferences,
           }),

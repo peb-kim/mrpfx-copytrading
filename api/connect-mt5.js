@@ -11,7 +11,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================================
-  // 1. GET ROUTE: Account Metrics Polling
+  // 1. GET ROUTE: Account Metrics Polling (Direct Terminal Info Fetch)
   // =========================================================================
   if (req.method === 'GET') {
     const { accountNumber } = req.query || {};
@@ -33,15 +33,37 @@ export default async function handler(req, res) {
         return res.status(400).json({ message: 'Failed to fetch account metrics.' });
       }
 
-      // Exact string comparison on login ID
       const match = accounts.find((acc) => String(acc.login).trim() === String(accountNumber).trim());
 
       if (!match) {
         return res.status(404).json({ message: 'Account not found.' });
       }
 
-      // Check terminal state
       const isConnected = match.state === 'DEPLOYED' && match.connectionStatus === 'CONNECTED';
+
+      // Fetch precise true balance and equity directly from MetaApi account information endpoint
+      let balance = match.balance || 0;
+      let equity = match.equity || 0;
+      let margin = match.margin || 0;
+      let freeMargin = match.freeMargin || 0;
+
+      if (isConnected) {
+        try {
+          const infoRes = await fetch(`${baseUrl.replace(/\/$/, '')}/users/current/accounts/${match.id}/account-information`, {
+            method: 'GET',
+            headers: { 'auth-token': token },
+          });
+          if (infoRes.ok) {
+            const infoData = await infoRes.json();
+            balance = infoData.balance ?? balance;
+            equity = infoData.equity ?? equity;
+            margin = infoData.margin ?? margin;
+            freeMargin = infoData.freeMargin ?? freeMargin;
+          }
+        } catch (infoErr) {
+          console.warn('Detailed account info fallback used summary metrics:', infoErr);
+        }
+      }
 
       return res.status(200).json({
         success: true,
@@ -50,11 +72,11 @@ export default async function handler(req, res) {
           state: match.state,
           connectionStatus: match.connectionStatus,
           isConnected,
-          balance: match.balance || 0,
-          equity: match.equity || 0,
-          margin: match.margin || 0,
-          freeMargin: match.freeMargin || 0,
-          totalPnL: (match.equity || 0) - (match.balance || 0),
+          balance,
+          equity,
+          margin,
+          freeMargin,
+          totalPnL: equity - balance,
         },
       });
     } catch (err) {
@@ -90,7 +112,6 @@ export default async function handler(req, res) {
     // A. Deduplication & Provisioning Phase
     // -----------------------------------------------------------------------
     if (action !== 'update_risk') {
-      // Step A1: Query MetaApi to verify if this login is already provisioned
       try {
         const existingRes = await fetch(accountsEndpoint, {
           method: 'GET',
@@ -112,7 +133,6 @@ export default async function handler(req, res) {
         console.warn('Account lookup warning:', lookupErr);
       }
 
-      // Step A2: Provision new account only if no matching account exists
       if (!subscriberAccountId) {
         const provisionRes = await fetch(accountsEndpoint, {
           method: 'POST',
@@ -127,7 +147,6 @@ export default async function handler(req, res) {
             password: String(password),
             server: String(server).trim(),
             platform: 'mt5',
-            // CRITICAL: Explicitly set application & CopyFactory roles
             application: 'CopyFactory',
             copyFactoryRoles: ['SUBSCRIBER'],
             magic: 100001,
@@ -170,19 +189,16 @@ export default async function handler(req, res) {
 
         const httpMethod = isUpdate && activeSubscriptionId ? 'PUT' : 'POST';
 
-        // Filter allowed symbol pairs
         const allowedSymbolsList = tradePreferences?.allowedSymbols
           ? Object.keys(tradePreferences.allowedSymbols).filter((sym) => tradePreferences.allowedSymbols[sym])
           : undefined;
 
-        // Map trade direction ('both', 'buy_only', 'sell_only')
         const allowedSidesList = tradePreferences?.tradeDirection === 'buy_only'
           ? ['buy']
           : tradePreferences?.tradeDirection === 'sell_only'
           ? ['sell']
           : ['buy', 'sell'];
 
-        // Build exact CopyFactory subscription payload
         const subscriptionPayload = {
           subscriberAccountId: subscriberAccountId,
           mode: riskSettings?.mode === 'fixed_lot' ? 'fixed' : 'proportional',

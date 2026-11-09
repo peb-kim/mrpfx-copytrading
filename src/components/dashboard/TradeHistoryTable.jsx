@@ -4,18 +4,30 @@ import { useCopyTrading } from '../../context/CopyTradingContext';
 
 export default function TradeHistoryTable() {
   const { state } = useCopyTrading();
-  const { tradeHistory } = state;
+  const tradeHistory = state.tradeHistory || [];
 
   const [dateFilter, setDateFilter] = useState('all'); // 'all' | 'today' | 'week' | 'month'
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 5;
 
-  // Simple date filter logic
+  // Filter trade history based on selection
   const filteredTrades = tradeHistory.filter((trade) => {
+    if (!trade || !trade.timestamp) return false;
     if (dateFilter === 'all') return true;
-    if (dateFilter === 'today') return trade.timestamp.startsWith('2026-11-05');
-    if (dateFilter === 'week') return trade.timestamp.startsWith('2026-11');
-    if (dateFilter === 'month') return trade.timestamp.startsWith('2026-11');
+
+    const tradeDate = new Date(trade.timestamp);
+    const now = new Date();
+
+    if (dateFilter === 'today') {
+      return tradeDate.toDateString() === now.toDateString();
+    }
+    if (dateFilter === 'week') {
+      const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      return tradeDate >= oneWeekAgo;
+    }
+    if (dateFilter === 'month') {
+      return tradeDate.getMonth() === now.getMonth() && tradeDate.getFullYear() === now.getFullYear();
+    }
     return true;
   });
 
@@ -78,23 +90,23 @@ export default function TradeHistoryTable() {
           <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
             {paginatedTrades.length > 0 ? (
               paginatedTrades.map((trade) => (
-                <tr key={trade.id} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-2.5 px-2 text-slate-400 font-mono text-[11px]">{trade.id}</td>
+                <tr key={trade.id || trade.ticket} className="hover:bg-slate-50/80 transition-colors">
+                  <td className="py-2.5 px-2 text-slate-400 font-mono text-[11px]">{trade.id || trade.ticket}</td>
                   <td className="py-2.5 px-2 text-slate-900 font-black">{trade.symbol}</td>
                   <td className="py-2.5 px-2">
                     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
-                      trade.type === 'BUY' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                      String(trade.type).toUpperCase() === 'BUY' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                     }`}>
-                      {trade.type === 'BUY' ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                      {trade.type}
+                      {String(trade.type).toUpperCase() === 'BUY' ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                      {String(trade.type).toUpperCase()}
                     </span>
                   </td>
-                  <td className="py-2.5 px-2 font-mono">{trade.lots.toFixed(2)}</td>
-                  <td className="py-2.5 px-2 font-mono text-slate-600">{trade.openPrice.toFixed(2)}</td>
+                  <td className="py-2.5 px-2 font-mono">{Number(trade.lots || trade.volume || 0).toFixed(2)}</td>
+                  <td className="py-2.5 px-2 font-mono text-slate-600">{Number(trade.openPrice || 0).toFixed(2)}</td>
                   <td className={`py-2.5 px-2 text-right font-black font-mono ${
-                    trade.profit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                    Number(trade.profit || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
                   }`}>
-                    {trade.profit >= 0 ? `+${trade.profit.toFixed(2)}` : trade.profit.toFixed(2)}
+                    {Number(trade.profit || 0) >= 0 ? `+${Number(trade.profit || 0).toFixed(2)}` : Number(trade.profit || 0).toFixed(2)}
                   </td>
                 </tr>
               ))
@@ -124,7 +136,7 @@ export default function TradeHistoryTable() {
           <span>Page {currentPage} of {totalPages}</span>
           <button
             onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
-            disabled={currentPage === totalPages}
+            disabled={currentPage === totalPages || totalPages === 0}
             className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
           >
             <ChevronRight className="w-4 h-4" />
