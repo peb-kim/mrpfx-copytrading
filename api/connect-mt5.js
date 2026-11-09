@@ -14,10 +14,10 @@ export default async function handler(req, res) {
   // 1. GET ROUTE: Account Metrics Polling (Direct Terminal Info Fetch)
   // =========================================================================
   if (req.method === 'GET') {
-    const { accountNumber } = req.query || {};
+    const { accountNumber, metaAccountId } = req.query || {};
 
-    if (!accountNumber) {
-      return res.status(400).json({ message: 'Account number is required.' });
+    if (!accountNumber && !metaAccountId) {
+      return res.status(400).json({ message: 'Account identifier is required.' });
     }
 
     try {
@@ -33,10 +33,17 @@ export default async function handler(req, res) {
         return res.status(400).json({ message: 'Failed to fetch account metrics.' });
       }
 
-      const match = accounts.find((acc) => String(acc.login).trim() === String(accountNumber).trim());
+      // Exact match via MetaApi UUID first, fallback to Login string match
+      let match = null;
+      if (metaAccountId) {
+        match = accounts.find((acc) => acc.id === metaAccountId);
+      }
+      if (!match && accountNumber) {
+        match = accounts.find((acc) => String(acc.login).trim() === String(accountNumber).trim());
+      }
 
       if (!match) {
-        return res.status(404).json({ message: 'Account not found.' });
+        return res.status(404).json({ message: 'Account not found on MetaApi.' });
       }
 
       const isConnected = match.state === 'DEPLOYED' && match.connectionStatus === 'CONNECTED';
@@ -109,30 +116,56 @@ export default async function handler(req, res) {
     const accountsEndpoint = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
 
     // -----------------------------------------------------------------------
-    // A. Deduplication & Provisioning Phase
+    // A. Bulletproof Deduplication & Provisioning Phase
     // -----------------------------------------------------------------------
     if (action !== 'update_risk') {
-      try {
-        const existingRes = await fetch(accountsEndpoint, {
-          method: 'GET',
-          headers: { 'auth-token': token },
-        });
-
-        if (existingRes.ok) {
-          const existingAccounts = await existingRes.json();
-          if (Array.isArray(existingAccounts)) {
-            const match = existingAccounts.find(
-              (acc) => String(acc.login).trim() === String(accountNumber).trim()
-            );
-            if (match) {
-              subscriberAccountId = match.id;
-            }
+      
+      // Step A1: Verify existing metaAccountId directly on MetaApi
+      if (subscriberAccountId) {
+        try {
+          const checkRes = await fetch(`${accountsEndpoint}/${subscriberAccountId}`, {
+            method: 'GET',
+            headers: { 'auth-token': token },
+          });
+          if (!checkRes.ok) {
+            subscriberAccountId = null; // Stale ID, force re-scan
           }
+        } catch (e) {
+          subscriberAccountId = null;
         }
-      } catch (lookupErr) {
-        console.warn('Account lookup warning:', lookupErr);
       }
 
+      // Step A2: Compound scan by exact Login ID + Server Name to prevent duplicates
+      if (!subscriberAccountId) {
+        try {
+          const existingRes = await fetch(accountsEndpoint, {
+            method: 'GET',
+            headers: { 'auth-token': token },
+          });
+
+          if (existingRes.ok) {
+            const existingAccounts = await existingRes.json();
+            if (Array.isArray(existingAccounts)) {
+              const cleanLogin = String(accountNumber).trim();
+              const cleanServer = String(server || '').trim().toLowerCase();
+
+              const match = existingAccounts.find((acc) => {
+                const accLogin = String(acc.login || '').trim();
+                const accServer = String(acc.server || '').trim().toLowerCase();
+                return accLogin === cleanLogin && accServer === cleanServer;
+              });
+
+              if (match) {
+                subscriberAccountId = match.id;
+              }
+            }
+          }
+        } catch (lookupErr) {
+          console.warn('Account lookup warning:', lookupErr);
+        }
+      }
+
+      // Step A3: Provision ONLY if no matching instance exists anywhere
       if (!subscriberAccountId) {
         const provisionRes = await fetch(accountsEndpoint, {
           method: 'POST',

@@ -52,6 +52,7 @@ export default function OnboardingModal() {
           broker: activeBroker,
           server: formData.server === '0' ? 'MR P FX Server' : formData.server,
           accountNumber: formData.accountNumber === '0' ? '8880011' : formData.accountNumber,
+          metaAccountId: 'sandbox-meta-id-8880011',
           balance: 10000.00,
           equity: 10450.50,
           margin: 150.00,
@@ -76,8 +77,9 @@ export default function OnboardingModal() {
         server: formData.server,
         accountNumber: formData.accountNumber,
         password: formData.password,
-        riskSettings: state.riskSettings,           // Pass current risk guardrails
-        tradePreferences: state.tradePreferences,   // Pass allowed asset preferences
+        metaAccountId: state.mt5Account?.metaAccountId || null, // Pass existing UUID to prevent duplication
+        riskSettings: state.riskSettings,           
+        tradePreferences: state.tradePreferences,   
       });
 
       if (result && result.success) {
@@ -85,6 +87,7 @@ export default function OnboardingModal() {
           broker: result.data?.broker || activeBroker,
           server: result.data?.server || formData.server,
           accountNumber: result.data?.accountNumber || formData.accountNumber,
+          metaAccountId: result.data?.accountId || result.data?.id || null, // Secure UUID mapping
           balance: result.data?.balance ?? 0,
           equity: result.data?.equity ?? 0,
           margin: result.data?.margin ?? 0,

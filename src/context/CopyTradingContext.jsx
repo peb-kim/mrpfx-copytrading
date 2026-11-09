@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 
 const CopyTradingContext = createContext(null);
 
-const STORAGE_KEY = 'mrpfx_copy_state_v1';
+const STORAGE_KEY = 'mrpfx_copy_state_v2';
 
 const INITIAL_STATE = {
   isOnboarded: false,
@@ -44,17 +44,22 @@ const INITIAL_STATE = {
 };
 
 export function CopyTradingProvider({ children }) {
-  // Load persisted state from localStorage on mount to prevent reset on browser refresh
+  // Load persisted state from localStorage securely on mount
   const [state, setState] = useState(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
+        const hasConnectedAccount = Boolean(parsed?.mt5Account?.isConnected || parsed?.mt5Account?.accountNumber);
         return {
           ...INITIAL_STATE,
           ...parsed,
-          // Ensure flags are correctly aligned if account was previously connected
-          isOnboarded: Boolean(parsed?.mt5Account?.isConnected),
+          isOnboarded: hasConnectedAccount,
+          mt5Account: {
+            ...INITIAL_STATE.mt5Account,
+            ...(parsed?.mt5Account || {}),
+            isConnected: hasConnectedAccount,
+          }
         };
       }
     } catch (e) {
@@ -67,7 +72,7 @@ export function CopyTradingProvider({ children }) {
   const [isRiskDirty, setIsRiskDirty] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
 
-  // Persist essential state changes to localStorage automatically
+  // Persist state changes automatically on every update
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -116,7 +121,11 @@ export function CopyTradingProvider({ children }) {
     }
 
     try {
-      const endpoint = `/api/connect-mt5?accountNumber=${encodeURIComponent(state.mt5Account.accountNumber)}`;
+      const queryParam = state.mt5Account.metaAccountId 
+        ? `metaAccountId=${encodeURIComponent(state.mt5Account.metaAccountId)}`
+        : `accountNumber=${encodeURIComponent(state.mt5Account.accountNumber)}`;
+
+      const endpoint = `/api/connect-mt5?${queryParam}`;
       const response = await fetch(endpoint);
       const result = await response.json();
 
@@ -125,6 +134,7 @@ export function CopyTradingProvider({ children }) {
           ...prev,
           mt5Account: {
             ...prev.mt5Account,
+            metaAccountId: result.data.accountId || prev.mt5Account.metaAccountId,
             balance: result.data.balance ?? prev.mt5Account.balance,
             equity: result.data.equity ?? prev.mt5Account.equity,
             margin: result.data.margin ?? prev.mt5Account.margin,
@@ -141,7 +151,7 @@ export function CopyTradingProvider({ children }) {
         setState((prev) => ({ ...prev, isSyncing: false }));
       }
     }
-  }, [state.mt5Account.isConnected, state.mt5Account.accountNumber]);
+  }, [state.mt5Account.isConnected, state.mt5Account.accountNumber, state.mt5Account.metaAccountId]);
 
   // Automatic 10-Second Background Polling Loop
   useEffect(() => {
