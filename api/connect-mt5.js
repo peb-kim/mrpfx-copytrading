@@ -2,6 +2,7 @@ export default async function handler(req, res) {
   const token = process.env.META_API_TOKEN;
   const strategyId = process.env.META_API_STRATEGY_ID;
   const baseUrl = process.env.META_API_URL || 'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai';
+  const copyFactoryBaseUrl = 'https://copy-factory-api-v1.agiliumtrade.agiliumtrade.ai/users/current';
 
   if (!token) {
     return res.status(500).json({ 
@@ -9,7 +10,9 @@ export default async function handler(req, res) {
     });
   }
 
-  // --- GET ROUTE: Background Account Polling ---
+  // =========================================================================
+  // 1. GET ROUTE: Account Metrics Polling
+  // =========================================================================
   if (req.method === 'GET') {
     const { accountNumber } = req.query || {};
 
@@ -30,15 +33,23 @@ export default async function handler(req, res) {
         return res.status(400).json({ message: 'Failed to fetch account metrics.' });
       }
 
-      const match = accounts.find((acc) => String(acc.login) === String(accountNumber));
+      // Exact string comparison on login ID
+      const match = accounts.find((acc) => String(acc.login).trim() === String(accountNumber).trim());
 
       if (!match) {
         return res.status(404).json({ message: 'Account not found.' });
       }
 
+      // Check terminal state
+      const isConnected = match.state === 'DEPLOYED' && match.connectionStatus === 'CONNECTED';
+
       return res.status(200).json({
         success: true,
         data: {
+          accountId: match.id,
+          state: match.state,
+          connectionStatus: match.connectionStatus,
+          isConnected,
           balance: match.balance || 0,
           equity: match.equity || 0,
           margin: match.margin || 0,
@@ -52,42 +63,58 @@ export default async function handler(req, res) {
     }
   }
 
-  // --- POST ROUTE: Provisioning & Subscription / Mid-Session Update ---
+  // =========================================================================
+  // 2. POST ROUTE: Account Connection & CopyFactory Synchronization
+  // =========================================================================
   if (req.method !== 'POST') {
     return res.status(405).json({ message: 'Method not allowed.' });
   }
 
-  const { broker, server, accountNumber, password, riskSettings, tradePreferences, action, subscriberSubscriptionId, metaAccountId } = req.body || {};
+  const { 
+    broker, 
+    server, 
+    accountNumber, 
+    password, 
+    riskSettings, 
+    tradePreferences, 
+    action, 
+    subscriberSubscriptionId, 
+    metaAccountId 
+  } = req.body || {};
 
   try {
-    const copyFactoryBaseUrl = 'https://copy-factory-api-v1.agiliumtrade.agiliumtrade.ai/users/current';
     let subscriberAccountId = metaAccountId || null;
+    const accountsEndpoint = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
 
-    const provisionUrl = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
-
-    // 1. Check if account is already provisioned in MetaApi to prevent duplicate instances
+    // -----------------------------------------------------------------------
+    // A. Deduplication & Provisioning Phase
+    // -----------------------------------------------------------------------
     if (action !== 'update_risk') {
+      // Step A1: Query MetaApi to verify if this login is already provisioned
       try {
-        const existingRes = await fetch(provisionUrl, {
+        const existingRes = await fetch(accountsEndpoint, {
           method: 'GET',
           headers: { 'auth-token': token },
         });
-        const existingAccounts = await existingRes.json();
 
-        const existingMatch = Array.isArray(existingAccounts)
-          ? existingAccounts.find((acc) => String(acc.login) === String(accountNumber))
-          : null;
-
-        if (existingMatch) {
-          subscriberAccountId = existingMatch.id;
+        if (existingRes.ok) {
+          const existingAccounts = await existingRes.json();
+          if (Array.isArray(existingAccounts)) {
+            const match = existingAccounts.find(
+              (acc) => String(acc.login).trim() === String(accountNumber).trim()
+            );
+            if (match) {
+              subscriberAccountId = match.id;
+            }
+          }
         }
       } catch (lookupErr) {
-        console.warn('Could not check existing accounts, proceeding with provisioning:', lookupErr);
+        console.warn('Account lookup warning:', lookupErr);
       }
 
-      // If not found, provision a new cloud account instance
+      // Step A2: Provision new account only if no matching account exists
       if (!subscriberAccountId) {
-        const provisionRes = await fetch(provisionUrl, {
+        const provisionRes = await fetch(accountsEndpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -96,11 +123,13 @@ export default async function handler(req, res) {
           body: JSON.stringify({
             name: `MR P FX Subscriber - ${accountNumber}`,
             type: 'cloud',
-            login: String(accountNumber),
+            login: String(accountNumber).trim(),
             password: String(password),
-            server: String(server),
+            server: String(server).trim(),
             platform: 'mt5',
-            application: 'MR P FX Copy Platform',
+            // CRITICAL: Explicitly set application & CopyFactory roles
+            application: 'CopyFactory',
+            copyFactoryRoles: ['SUBSCRIBER'],
             magic: 100001,
           }),
         });
@@ -116,9 +145,7 @@ export default async function handler(req, res) {
           } else if (rawMsg.includes('server') || rawMsg.includes('broker')) {
             userFriendlyMessage = 'Trading server not found. Please confirm your broker server name (e.g. Exness-MT5Real).';
           } else if (rawMsg.includes('top up') || rawMsg.includes('subscription') || rawMsg.includes('limit') || rawMsg.includes('quota')) {
-            userFriendlyMessage = 'Connection service is currently undergoing routine maintenance. Please try again in a few minutes or contact support.';
-          } else if (provisionRes.status === 400) {
-            userFriendlyMessage = 'Account details could not be verified. Please check your account credentials.';
+            userFriendlyMessage = 'Connection service limit reached or undergoing maintenance. Please contact support.';
           }
 
           return res.status(400).json({ message: userFriendlyMessage });
@@ -128,36 +155,38 @@ export default async function handler(req, res) {
       }
     }
 
+    // -----------------------------------------------------------------------
+    // B. CopyFactory Strategy Subscription Linking / Mid-Session Updating
+    // -----------------------------------------------------------------------
     let activeSubscriptionId = subscriberSubscriptionId || null;
 
-    // 2. Link or Update subscriber subscription on Master Strategy with Risk, Instruments & Trade Directions
-    if (strategyId) {
+    if (strategyId && subscriberAccountId) {
       try {
         const isUpdate = action === 'update_risk';
         
         const targetUrl = isUpdate && activeSubscriptionId
           ? `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions/${activeSubscriptionId}`
           : `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions`;
-          
+
         const httpMethod = isUpdate && activeSubscriptionId ? 'PUT' : 'POST';
-        
-        // Extract allowed instruments (e.g. ['XAUUSD', 'USTEC'])
+
+        // Filter allowed symbol pairs
         const allowedSymbolsList = tradePreferences?.allowedSymbols
           ? Object.keys(tradePreferences.allowedSymbols).filter((sym) => tradePreferences.allowedSymbols[sym])
           : undefined;
 
-        // Map trade direction preference to CopyFactory allowedSides
+        // Map trade direction ('both', 'buy_only', 'sell_only')
         const allowedSidesList = tradePreferences?.tradeDirection === 'buy_only'
           ? ['buy']
           : tradePreferences?.tradeDirection === 'sell_only'
           ? ['sell']
           : ['buy', 'sell'];
 
-        // Map risk settings to CopyFactory specifications
+        // Build exact CopyFactory subscription payload
         const subscriptionPayload = {
           subscriberAccountId: subscriberAccountId,
           mode: riskSettings?.mode === 'fixed_lot' ? 'fixed' : 'proportional',
-          multiplier: riskSettings?.mode === 'fixed_lot' ? undefined : (riskSettings?.riskPerTrade ? riskSettings.riskPerTrade / 1.5 : 1),
+          multiplier: riskSettings?.mode === 'fixed_lot' ? undefined : (riskSettings?.riskPerTrade ? Number(riskSettings.riskPerTrade) / 1.5 : 1),
           fixedVolume: riskSettings?.mode === 'fixed_lot' ? Number(riskSettings.fixedLotSize || 0.10) : undefined,
           maxRisk: riskSettings?.maxOverallLoss ? Number(riskSettings.maxOverallLoss) / 100 : 0.10,
           includedSymbols: allowedSymbolsList && allowedSymbolsList.length > 0 ? allowedSymbolsList : undefined,
@@ -179,10 +208,11 @@ export default async function handler(req, res) {
             activeSubscriptionId = subData.id;
           }
         } else {
-          console.warn('Strategy linking warning for account:', subscriberAccountId);
+          const subErrData = await subRes.json().catch(() => ({}));
+          console.warn('CopyFactory linking warning:', subErrData);
         }
       } catch (subErr) {
-        console.error('Failed to attach/update subscriber to strategy:', subErr);
+        console.error('CopyFactory subscription execution error:', subErr);
       }
     }
 
@@ -203,9 +233,9 @@ export default async function handler(req, res) {
     });
 
   } catch (err) {
-    console.error('MetaApi Proxy Error:', err);
+    console.error('MetaApi Proxy Execution Error:', err);
     return res.status(500).json({ 
-      message: 'Connection timed out. Please check your internet connection and try again.' 
+      message: 'Connection process encountered an error. Please try again.' 
     });
   }
 }
