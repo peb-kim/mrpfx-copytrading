@@ -63,67 +63,83 @@ export default async function handler(req, res) {
     const copyFactoryBaseUrl = 'https://copy-factory-api-v1.agiliumtrade.agiliumtrade.ai/users/current';
     let subscriberAccountId = metaAccountId || null;
 
-    // 1. Provision or retrieve user MT5 account (Skip if updating existing risk settings)
+    const provisionUrl = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
+
+    // 1. Check if account is already provisioned in MetaApi to prevent duplicate instances
     if (action !== 'update_risk') {
-      const provisionUrl = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
-      const provisionRes = await fetch(provisionUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'auth-token': token,
-        },
-        body: JSON.stringify({
-          name: `MR P FX Subscriber - ${accountNumber}`,
-          type: 'cloud',
-          login: String(accountNumber),
-          password: String(password),
-          server: String(server),
-          platform: 'mt5',
-          application: 'MR P FX Copy Platform',
-          magic: 100001,
-        }),
-      });
+      try {
+        const existingRes = await fetch(provisionUrl, {
+          method: 'GET',
+          headers: { 'auth-token': token },
+        });
+        const existingAccounts = await existingRes.json();
 
-      const accountData = await provisionRes.json();
+        const existingMatch = Array.isArray(existingAccounts)
+          ? existingAccounts.find((acc) => String(acc.login) === String(accountNumber))
+          : null;
 
-      if (!provisionRes.ok) {
-        const rawMsg = (accountData.message || '').toLowerCase();
-        let userFriendlyMessage = 'Unable to connect trading account. Please verify your details.';
-
-        if (rawMsg.includes('invalid credentials') || rawMsg.includes('auth') || rawMsg.includes('login') || rawMsg.includes('password')) {
-          userFriendlyMessage = 'Incorrect login ID or investor password. Please double-check your credentials and try again.';
-        } else if (rawMsg.includes('server') || rawMsg.includes('broker')) {
-          userFriendlyMessage = 'Trading server not found. Please confirm your broker server name (e.g. Exness-MT5Real).';
-        } else if (rawMsg.includes('top up') || rawMsg.includes('subscription') || rawMsg.includes('limit') || rawMsg.includes('quota')) {
-          userFriendlyMessage = 'Connection service is currently undergoing routine maintenance. Please try again in a few minutes or contact support.';
-        } else if (provisionRes.status === 400) {
-          userFriendlyMessage = 'Account details could not be verified. Please check your account credentials.';
+        if (existingMatch) {
+          subscriberAccountId = existingMatch.id;
         }
-
-        return res.status(400).json({ message: userFriendlyMessage });
+      } catch (lookupErr) {
+        console.warn('Could not check existing accounts, proceeding with provisioning:', lookupErr);
       }
 
-      subscriberAccountId = accountData.id;
+      // If not found, provision a new cloud account instance
+      if (!subscriberAccountId) {
+        const provisionRes = await fetch(provisionUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'auth-token': token,
+          },
+          body: JSON.stringify({
+            name: `MR P FX Subscriber - ${accountNumber}`,
+            type: 'cloud',
+            login: String(accountNumber),
+            password: String(password),
+            server: String(server),
+            platform: 'mt5',
+            application: 'MR P FX Copy Platform',
+            magic: 100001,
+          }),
+        });
+
+        const accountData = await provisionRes.json();
+
+        if (!provisionRes.ok) {
+          const rawMsg = (accountData.message || '').toLowerCase();
+          let userFriendlyMessage = 'Unable to connect trading account. Please verify your details.';
+
+          if (rawMsg.includes('invalid credentials') || rawMsg.includes('auth') || rawMsg.includes('login') || rawMsg.includes('password')) {
+            userFriendlyMessage = 'Incorrect login ID or investor password. Please double-check your credentials and try again.';
+          } else if (rawMsg.includes('server') || rawMsg.includes('broker')) {
+            userFriendlyMessage = 'Trading server not found. Please confirm your broker server name (e.g. Exness-MT5Real).';
+          } else if (rawMsg.includes('top up') || rawMsg.includes('subscription') || rawMsg.includes('limit') || rawMsg.includes('quota')) {
+            userFriendlyMessage = 'Connection service is currently undergoing routine maintenance. Please try again in a few minutes or contact support.';
+          } else if (provisionRes.status === 400) {
+            userFriendlyMessage = 'Account details could not be verified. Please check your account credentials.';
+          }
+
+          return res.status(400).json({ message: userFriendlyMessage });
+        }
+
+        subscriberAccountId = accountData.id;
+      }
     }
 
     let activeSubscriptionId = subscriberSubscriptionId || null;
 
-    // 2. Link or Update subscriber subscription on Master Strategy with Risk & Filters
+    // 2. Link or Update subscriber subscription on Master Strategy with Risk, Instruments & Trade Directions
     if (strategyId) {
       try {
         const isUpdate = action === 'update_risk';
         
-        // Use PUT endpoint with subscriptionId when updating mid-session, otherwise POST to create new
-        const copyTradingUrl = isUpdate && activeSubscriptionId
-          ? `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions/${activeSubscriptionId}`
-          : `${copyTradingUrl = `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions`}`;
-          
-        const httpMethod = isUpdate && activeSubscriptionId ? 'PUT' : 'POST';
-        
-        // Re-evaluate url cleanly if ternary expression was nested above
         const targetUrl = isUpdate && activeSubscriptionId
           ? `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions/${activeSubscriptionId}`
           : `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions`;
+          
+        const httpMethod = isUpdate && activeSubscriptionId ? 'PUT' : 'POST';
         
         // Extract allowed instruments (e.g. ['XAUUSD', 'USTEC'])
         const allowedSymbolsList = tradePreferences?.allowedSymbols
