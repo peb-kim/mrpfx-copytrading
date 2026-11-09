@@ -2,8 +2,6 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 
 const CopyTradingContext = createContext(null);
 
-const STORAGE_KEY = 'mrpfx_copy_state_v2';
-
 const INITIAL_STATE = {
   isOnboarded: false,
   isModalOpen: false,
@@ -25,7 +23,7 @@ const INITIAL_STATE = {
     subscriptionId: null,
   },
   riskSettings: {
-    mode: 'equity_percent', // 'equity_percent' | 'fixed_lot'
+    mode: 'equity_percent',
     riskPerTrade: 1.5,
     fixedLotSize: 0.10,
     maxDailyLoss: 5.0,
@@ -40,52 +38,15 @@ const INITIAL_STATE = {
       BTCUSD: true,
     },
   },
-  tradeHistory: [],
+  tradeHistory: [], // Guaranteed empty array, zero mock data
 };
 
 export function CopyTradingProvider({ children }) {
-  // Load persisted state from localStorage securely on mount
-  const [state, setState] = useState(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const hasConnectedAccount = Boolean(parsed?.mt5Account?.isConnected || parsed?.mt5Account?.accountNumber);
-        return {
-          ...INITIAL_STATE,
-          ...parsed,
-          isOnboarded: hasConnectedAccount,
-          mt5Account: {
-            ...INITIAL_STATE.mt5Account,
-            ...(parsed?.mt5Account || {}),
-            isConnected: hasConnectedAccount,
-          }
-        };
-      }
-    } catch (e) {
-      console.error('Failed to load saved state from localStorage:', e);
-    }
-    return INITIAL_STATE;
-  });
+  const [state, setState] = useState(INITIAL_STATE);
 
   const [pendingRiskSettings, setPendingRiskSettings] = useState(state.riskSettings);
   const [isRiskDirty, setIsRiskDirty] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
-
-  // Persist state changes automatically on every update
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        isOnboarded: state.isOnboarded,
-        isCopying: state.isCopying,
-        mt5Account: state.mt5Account,
-        riskSettings: state.riskSettings,
-        tradePreferences: state.tradePreferences,
-      }));
-    } catch (e) {
-      console.error('Failed to save state to localStorage:', e);
-    }
-  }, [state.isOnboarded, state.isCopying, state.mt5Account, state.riskSettings, state.tradePreferences]);
 
   const setToastMessage = (msg) => setState((prev) => ({ ...prev, toastMessage: msg }));
   const setIsOnboarded = (status) => setState((prev) => ({ ...prev, isOnboarded: status }));
@@ -110,7 +71,6 @@ export function CopyTradingProvider({ children }) {
   const syncAccountData = useCallback(async (isSilent = false) => {
     if (!state.mt5Account.isConnected || !state.mt5Account.accountNumber) return;
 
-    // Sandbox bypass check
     if (state.mt5Account.accountNumber === '8880011') {
       if (!isSilent) setToastMessage('Account synced successfully.');
       return;
