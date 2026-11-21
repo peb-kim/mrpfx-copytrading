@@ -1,9 +1,18 @@
 export default async function handler(req, res) {
   const token = process.env.META_API_TOKEN;
   const strategyId = process.env.META_API_STRATEGY_ID;
-  const baseUrl = process.env.META_API_URL || 'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai';
-  const copyFactoryBaseUrl =
-    process.env.META_API_COPYFACTORY_URL || 'https://copy-factory-api-v1.agiliumtrade.agiliumtrade.ai/users/current';
+  const baseUrl = (
+    process.env.META_API_URL || 'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai'
+  ).replace(/\/$/, '');
+
+  const rawCopyFactoryUrl = (
+    process.env.META_API_COPYFACTORY_URL || 'https://copyfactory-api-v1.london.agiliumtrade.ai'
+  ).replace(/\/$/, '');
+
+  // Ensure CopyFactory base always ends with /users/current without duplicating it
+  const copyFactoryBaseUrl = rawCopyFactoryUrl.endsWith('/users/current')
+    ? rawCopyFactoryUrl
+    : `${rawCopyFactoryUrl}/users/current`;
 
   if (!token) {
     return res.status(500).json({
@@ -22,7 +31,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const accountsUrl = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
+      const accountsUrl = `${baseUrl}/users/current/accounts`;
       const response = await fetch(accountsUrl, {
         method: 'GET',
         headers: { 'auth-token': token },
@@ -56,7 +65,7 @@ export default async function handler(req, res) {
       if (isConnected) {
         try {
           const infoRes = await fetch(
-            `${baseUrl.replace(/\/$/, '')}/users/current/accounts/${match.id}/account-information`,
+            `${baseUrl}/users/current/accounts/${match.id}/account-information`,
             {
               method: 'GET',
               headers: { 'auth-token': token },
@@ -115,7 +124,7 @@ export default async function handler(req, res) {
 
   try {
     let subscriberAccountId = metaAccountId || null;
-    const accountsEndpoint = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
+    const accountsEndpoint = `${baseUrl}/users/current/accounts`;
 
     // -----------------------------------------------------------------------
     // A. Deduplication & Provisioning Phase
@@ -230,8 +239,8 @@ export default async function handler(req, res) {
 
         const targetUrl =
           isUpdate && activeSubscriptionId
-            ? `${copyFactoryBaseUrl.replace(/\/$/, '')}/strategies/${strategyId}/subscriptions/${activeSubscriptionId}`
-            : `${copyFactoryBaseUrl.replace(/\/$/, '')}/strategies/${strategyId}/subscriptions`;
+            ? `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions/${activeSubscriptionId}`
+            : `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions`;
 
         const httpMethod = isUpdate && activeSubscriptionId ? 'PUT' : 'POST';
 
