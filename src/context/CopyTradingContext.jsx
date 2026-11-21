@@ -10,9 +10,13 @@ const INITIAL_STATE = {
   wizardStep: 1,
   isCopying: false,
   isSyncing: false,
+  isBackgroundSyncing: false,
+  hasConfirmedRisk: false,
   toastMessage: null,
   mt5Account: {
     isConnected: false,
+    isValidating: false,
+    statusMessage: null,
     broker: '',
     server: '',
     accountNumber: '',
@@ -40,7 +44,7 @@ const INITIAL_STATE = {
       BTCUSD: true,
     },
   },
-  tradeHistory: [], // Strictly empty on mount; never hydrated from storage
+  tradeHistory: [],
 };
 
 export function CopyTradingProvider({ children }) {
@@ -49,18 +53,22 @@ export function CopyTradingProvider({ children }) {
       const saved = sessionStorage.getItem(SESSION_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        const hasConnectedAccount = Boolean(
-          parsed?.mt5Account?.isConnected || parsed?.mt5Account?.accountNumber
+        const hasAccount = Boolean(
+          parsed?.mt5Account?.isConnected ||
+            parsed?.mt5Account?.isValidating ||
+            parsed?.mt5Account?.accountNumber
         );
 
         return {
           ...INITIAL_STATE,
-          isOnboarded: hasConnectedAccount,
-          isCopying: Boolean(parsed?.isCopying),
+          isOnboarded: hasAccount,
+          isCopying: Boolean(parsed?.isCopying && parsed?.mt5Account?.isConnected && parsed?.hasConfirmedRisk),
+          hasConfirmedRisk: Boolean(parsed?.hasConfirmedRisk),
           mt5Account: {
             ...INITIAL_STATE.mt5Account,
             ...(parsed?.mt5Account || {}),
-            isConnected: hasConnectedAccount,
+            isConnected: Boolean(parsed?.mt5Account?.isConnected),
+            isValidating: Boolean(parsed?.mt5Account?.isValidating),
           },
           riskSettings: {
             ...INITIAL_STATE.riskSettings,
@@ -85,12 +93,17 @@ export function CopyTradingProvider({ children }) {
 
   useEffect(() => {
     try {
-      if (state.isOnboarded && state.mt5Account.isConnected) {
+      const hasSession =
+        state.isOnboarded &&
+        Boolean(state.mt5Account.isConnected || state.mt5Account.isValidating || state.mt5Account.accountNumber);
+
+      if (hasSession) {
         sessionStorage.setItem(
           SESSION_KEY,
           JSON.stringify({
             isOnboarded: state.isOnboarded,
             isCopying: state.isCopying,
+            hasConfirmedRisk: state.hasConfirmedRisk,
             mt5Account: state.mt5Account,
             riskSettings: state.riskSettings,
             tradePreferences: state.tradePreferences,
@@ -102,7 +115,14 @@ export function CopyTradingProvider({ children }) {
     } catch (e) {
       console.error('Failed to save session state:', e);
     }
-  }, [state.isOnboarded, state.isCopying, state.mt5Account, state.riskSettings, state.tradePreferences]);
+  }, [
+    state.isOnboarded,
+    state.isCopying,
+    state.hasConfirmedRisk,
+    state.mt5Account,
+    state.riskSettings,
+    state.tradePreferences,
+  ]);
 
   const setToastMessage = (msg) => setState((prev) => ({ ...prev, toastMessage: msg }));
   const setIsOnboarded = (status) => setState((prev) => ({ ...prev, isOnboarded: status }));
@@ -110,74 +130,121 @@ export function CopyTradingProvider({ children }) {
   const setWizardStep = (step) => setState((prev) => ({ ...prev, wizardStep: step }));
 
   const toggleCopying = () => {
+    if (!state.isCopying) {
+      if (!state.mt5Account.isConnected) {
+        setToastMessage('Account is still validating or disconnected from broker.');
+        return;
+      }
+      if (!state.hasConfirmedRisk) {
+        setToastMessage('Please review and save your risk settings before starting copy trading.');
+        return;
+      }
+    }
+
     const nextState = !state.isCopying;
     setState((prev) => ({ ...prev, isCopying: nextState }));
     setToastMessage(nextState ? 'Copy trading activated successfully.' : 'Copy trading stopped.');
   };
 
   const updateMT5Account = (details) => {
-    const connected = details?.isConnected !== undefined ? Boolean(details.isConnected) : true;
+    const hasAccount = Boolean(
+      details?.isConnected || details?.isValidating || details?.accountNumber || details?.metaAccountId
+    );
     setState((prev) => ({
       ...prev,
-      isOnboarded: connected,
-      mt5Account: { ...prev.mt5Account, ...details, isConnected: connected },
+      isOnboarded: hasAccount,
+      isCopying: details?.isConnected ? prev.isCopying : false,
+      mt5Account: {
+        ...prev.mt5Account,
+        ...details,
+        isConnected: Boolean(details?.isConnected),
+        isValidating: Boolean(details?.isValidating),
+      },
     }));
   };
 
-  const syncAccountData = useCallback(async (isSilent = false) => {
-    if (!state.mt5Account.isConnected || !state.mt5Account.accountNumber) return;
+  const syncAccountData = useCallback(
+    async (isSilent = false) => {
+      const hasIdentifier = Boolean(state.mt5Account.metaAccountId || state.mt5Account.accountNumber);
+      if (!state.isOnboarded || !hasIdentifier) return;
 
-    if (state.mt5Account.accountNumber === '8880011') {
-      if (!isSilent) setToastMessage('Account synced successfully.');
-      return;
-    }
+      if (state.mt5Account.accountNumber === '8880011') {
+        if (!isSilent) setToastMessage('Account synced successfully.');
+        return;
+      }
 
-    if (!isSilent) {
-      setState((prev) => ({ ...prev, isSyncing: true }));
-    }
+      if (isSilent) {
+        setState((prev) => ({ ...prev, isBackgroundSyncing: true }));
+      } else {
+        setState((prev) => ({ ...prev, isSyncing: true }));
+      }
 
-    try {
-      const queryParam = state.mt5Account.metaAccountId
-        ? `metaAccountId=${encodeURIComponent(state.mt5Account.metaAccountId)}`
-        : `accountNumber=${encodeURIComponent(state.mt5Account.accountNumber)}`;
+      try {
+        const queryParam = state.mt5Account.metaAccountId
+          ? `metaAccountId=${encodeURIComponent(state.mt5Account.metaAccountId)}`
+          : `accountNumber=${encodeURIComponent(state.mt5Account.accountNumber)}`;
 
-      const endpoint = `/api/connect-mt5?${queryParam}`;
-      const response = await fetch(endpoint);
-      const result = await response.json();
+        const endpoint = `/api/connect-mt5?${queryParam}`;
+        const response = await fetch(endpoint);
+        const result = await response.json();
 
-      if (response.ok && result.success && result.data) {
+        if (response.ok && result.success && result.data) {
+          const connected = Boolean(result.data.isConnected);
+          const validating = Boolean(result.data.isValidating);
+
+          setState((prev) => ({
+            ...prev,
+            isCopying: connected ? prev.isCopying : false,
+            mt5Account: {
+              ...prev.mt5Account,
+              metaAccountId: result.data.accountId || prev.mt5Account.metaAccountId,
+              isConnected: connected,
+              isValidating: validating,
+              statusMessage: connected
+                ? null
+                : result.data.connectionStatus || 'Validating / Deploying on MetaApi',
+              balance: result.data.balance ?? prev.mt5Account.balance,
+              equity: result.data.equity ?? prev.mt5Account.equity,
+              margin: result.data.margin ?? prev.mt5Account.margin,
+              freeMargin: result.data.freeMargin ?? prev.mt5Account.freeMargin,
+              totalPnL: result.data.totalPnL ?? prev.mt5Account.totalPnL,
+            },
+          }));
+          if (!isSilent) {
+            setToastMessage(
+              connected ? 'Account synced successfully.' : 'Account status refreshed (still validating).'
+            );
+          }
+        }
+      } catch (err) {
+        console.error('Account sync error:', err);
+      } finally {
         setState((prev) => ({
           ...prev,
-          mt5Account: {
-            ...prev.mt5Account,
-            metaAccountId: result.data.accountId || prev.mt5Account.metaAccountId,
-            balance: result.data.balance ?? prev.mt5Account.balance,
-            equity: result.data.equity ?? prev.mt5Account.equity,
-            margin: result.data.margin ?? prev.mt5Account.margin,
-            freeMargin: result.data.freeMargin ?? prev.mt5Account.freeMargin,
-            totalPnL: result.data.totalPnL ?? prev.mt5Account.totalPnL,
-          },
+          isSyncing: false,
+          isBackgroundSyncing: false,
         }));
-        if (!isSilent) setToastMessage('Account synced successfully.');
       }
-    } catch (err) {
-      console.error('Account sync error:', err);
-    } finally {
-      if (!isSilent) {
-        setState((prev) => ({ ...prev, isSyncing: false }));
-      }
-    }
-  }, [state.mt5Account.isConnected, state.mt5Account.accountNumber, state.mt5Account.metaAccountId]);
+    },
+    [state.isOnboarded, state.mt5Account.metaAccountId, state.mt5Account.accountNumber]
+  );
 
+  // Automatic 10-Second Background Polling Loop (also polls while validating)
   useEffect(() => {
-    if (!state.mt5Account?.isConnected || state.mt5Account?.accountNumber === '8880011') return;
+    const hasIdentifier = Boolean(state.mt5Account?.metaAccountId || state.mt5Account?.accountNumber);
+    if (!state.isOnboarded || !hasIdentifier || state.mt5Account?.accountNumber === '8880011') return;
 
     const intervalId = setInterval(() => {
       syncAccountData(true);
     }, 10000);
 
     return () => clearInterval(intervalId);
-  }, [state.mt5Account?.isConnected, state.mt5Account?.accountNumber, syncAccountData]);
+  }, [
+    state.isOnboarded,
+    state.mt5Account?.metaAccountId,
+    state.mt5Account?.accountNumber,
+    syncAccountData,
+  ]);
 
   const stageRiskSettings = (newSettings) => {
     setPendingRiskSettings((prev) => ({ ...prev, ...newSettings }));
@@ -189,6 +256,7 @@ export function CopyTradingProvider({ children }) {
     setState((prev) => ({
       ...prev,
       riskSettings: updatedRisk,
+      hasConfirmedRisk: true,
     }));
     setIsRiskDirty(false);
     setShowConfirmModal(false);
@@ -212,7 +280,7 @@ export function CopyTradingProvider({ children }) {
       }
     }
 
-    setToastMessage('Risk settings updated.');
+    setToastMessage('Risk settings saved and confirmed.');
   };
 
   const cancelRiskChanges = () => {

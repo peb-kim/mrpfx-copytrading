@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
-import { Server, Wallet, ShieldCheck, RefreshCw, TrendingUp, Trash2 } from 'lucide-react';
+import { Server, Wallet, ShieldCheck, RefreshCw, TrendingUp, Trash2, Clock } from 'lucide-react';
 import { useCopyTrading } from '../../context/CopyTradingContext';
 import DeleteConfirmModal from './DeleteConfirmModal';
 
 export default function ConnectedAccountCard() {
   const { state, syncAccountData, updateMT5Account, setIsOnboarded, setToastMessage } = useCopyTrading();
-  const { mt5Account, isSyncing } = state;
+  const { mt5Account, isSyncing, isBackgroundSyncing } = state;
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const isRefreshing = isSyncing || isBackgroundSyncing;
+  const showSkeleton = Boolean(mt5Account?.isValidating) && Number(mt5Account?.balance || 0) === 0;
 
   const handleDisconnectAccount = async () => {
     setIsDeleting(true);
@@ -28,6 +31,8 @@ export default function ConnectedAccountCard() {
       setShowDeleteModal(false);
       updateMT5Account({
         isConnected: false,
+        isValidating: false,
+        statusMessage: null,
         broker: '',
         server: '',
         accountNumber: '',
@@ -52,8 +57,6 @@ export default function ConnectedAccountCard() {
   return (
     <>
       <div className="bg-white rounded-2xl p-5 md:p-6 shadow-sm border border-slate-200 text-slate-800 space-y-4 flex flex-col justify-between w-full">
-        
-        {/* Header Section */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-xl bg-blue-50 text-[#000066] flex items-center justify-center font-bold shrink-0">
@@ -63,9 +66,9 @@ export default function ConnectedAccountCard() {
               <h3 className="font-extrabold text-sm text-slate-900">Account Details</h3>
               <p className="text-xs text-slate-600 flex items-center gap-1.5 font-bold pt-0.5 flex-wrap">
                 <Server className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                <span className="text-slate-900">{mt5Account?.broker || 'Exness'}</span> 
-                <span>·</span> 
-                <span className="font-mono text-slate-700">#{mt5Account?.accountNumber}</span> 
+                <span className="text-slate-900">{mt5Account?.broker || 'Exness'}</span>
+                <span>·</span>
+                <span className="font-mono text-slate-700">#{mt5Account?.accountNumber}</span>
                 <span className="text-slate-400 font-normal">({mt5Account?.server})</span>
               </p>
             </div>
@@ -76,9 +79,13 @@ export default function ConnectedAccountCard() {
               onClick={() => syncAccountData(false)}
               disabled={isSyncing}
               className="text-slate-400 hover:text-[#000066] p-2 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
-              title="Refresh Account Data"
+              title={isBackgroundSyncing ? 'Syncing in background...' : 'Refresh Account Data'}
             >
-              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-blue-600' : ''}`} />
+              <RefreshCw
+                className={`w-4 h-4 ${
+                  isRefreshing ? 'animate-spin text-blue-600' : ''
+                }`}
+              />
             </button>
 
             <button
@@ -91,49 +98,66 @@ export default function ConnectedAccountCard() {
           </div>
         </div>
 
-        {/* Metrics Section */}
-        <div className="grid grid-cols-3 gap-2">
-          <div className="bg-slate-50 p-2.5 sm:p-3 rounded-xl border border-slate-100 flex flex-col justify-center">
-            <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block mb-0.5">
-              Balance
-            </span>
-            <span className="text-[11px] sm:text-xs md:text-sm font-black text-slate-900 tracking-tight leading-snug">
-              {balanceStr}
-            </span>
+        {showSkeleton ? (
+          <div className="grid grid-cols-3 gap-2 animate-pulse">
+            <div className="bg-slate-100 h-16 rounded-xl" />
+            <div className="bg-slate-100 h-16 rounded-xl" />
+            <div className="bg-slate-100 h-16 rounded-xl" />
           </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-2">
+            <div className="bg-slate-50 p-2.5 sm:p-3 rounded-xl border border-slate-100 flex flex-col justify-center">
+              <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block mb-0.5">
+                Balance
+              </span>
+              <span className="text-[11px] sm:text-xs md:text-sm font-black text-slate-900 tracking-tight leading-snug">
+                {balanceStr}
+              </span>
+            </div>
 
-          <div className="bg-blue-50/60 p-2.5 sm:p-3 rounded-xl border border-blue-100 flex flex-col justify-center">
-            <span className="text-[10px] font-extrabold text-[#000066] uppercase tracking-wider block mb-0.5">
-              Equity
-            </span>
-            <span className="text-[11px] sm:text-xs md:text-sm font-black text-[#000066] tracking-tight leading-snug">
-              {equityStr}
-            </span>
+            <div className="bg-blue-50/60 p-2.5 sm:p-3 rounded-xl border border-blue-100 flex flex-col justify-center">
+              <span className="text-[10px] font-extrabold text-[#000066] uppercase tracking-wider block mb-0.5">
+                Equity
+              </span>
+              <span className="text-[11px] sm:text-xs md:text-sm font-black text-[#000066] tracking-tight leading-snug">
+                {equityStr}
+              </span>
+            </div>
+
+            <div className="bg-emerald-50/60 p-2.5 sm:p-3 rounded-xl border border-emerald-100 flex flex-col justify-center">
+              <span className="text-[10px] font-extrabold text-emerald-700 uppercase tracking-wider block mb-0.5">
+                Total PnL
+              </span>
+              <span
+                className={`text-[11px] sm:text-xs md:text-sm font-black flex items-center gap-0.5 tracking-tight leading-snug ${
+                  pnlValue >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                }`}
+              >
+                <TrendingUp className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span>{pnlStr}</span>
+              </span>
+            </div>
           </div>
+        )}
 
-          <div className="bg-emerald-50/60 p-2.5 sm:p-3 rounded-xl border border-emerald-100 flex flex-col justify-center">
-            <span className="text-[10px] font-extrabold text-emerald-700 uppercase tracking-wider block mb-0.5">
-              Total PnL
-            </span>
-            <span className={`text-[11px] sm:text-xs md:text-sm font-black flex items-center gap-0.5 tracking-tight leading-snug ${
-              pnlValue >= 0 ? 'text-emerald-700' : 'text-rose-700'
-            }`}>
-              <TrendingUp className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-              <span>{pnlStr}</span>
-            </span>
-          </div>
-        </div>
-
-        {/* Footer Section */}
         <div className="flex flex-wrap items-center justify-between text-xs pt-1 text-slate-600 font-bold border-t border-slate-100 gap-2">
           <span>
-            Free Margin: <strong className="text-slate-900">${Number(mt5Account?.freeMargin || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+            Free Margin:{' '}
+            <strong className="text-slate-900">
+              ${Number(mt5Account?.freeMargin || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            </strong>
           </span>
-          <span className="flex items-center gap-1.5 text-emerald-700 font-extrabold bg-emerald-50 px-2.5 py-1 rounded-lg shrink-0">
-            <ShieldCheck className="w-4 h-4" /> Active
-          </span>
-        </div>
 
+          {mt5Account?.isConnected ? (
+            <span className="flex items-center gap-1.5 text-emerald-700 font-extrabold bg-emerald-50 px-2.5 py-1 rounded-lg shrink-0">
+              <ShieldCheck className="w-4 h-4" /> Connected
+            </span>
+          ) : (
+            <span className="flex items-center gap-1.5 text-amber-800 font-extrabold bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg shrink-0">
+              <Clock className="w-3.5 h-3.5 animate-pulse" /> Validating / Deploying
+            </span>
+          )}
+        </div>
       </div>
 
       <DeleteConfirmModal

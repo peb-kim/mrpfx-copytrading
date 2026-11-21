@@ -5,6 +5,15 @@ import { useCopyTrading } from '../../context/CopyTradingContext';
 export default function ActionToolbar() {
   const { state, toggleCopying, isRiskDirty, setShowConfirmModal } = useCopyTrading();
   const isCopying = state.isCopying;
+  const canStartCopying = Boolean(state.mt5Account?.isConnected && state.hasConfirmedRisk);
+
+  const helperText = isCopying
+    ? 'Trades are executing on your account.'
+    : !state.mt5Account?.isConnected
+    ? 'Account is still validating/deploying — copying is locked until connected.'
+    : !state.hasConfirmedRisk
+    ? 'Review and save your risk settings first to unlock Start Copying.'
+    : 'Ready to start copying trades.';
 
   return (
     <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4 w-full">
@@ -18,13 +27,11 @@ export default function ActionToolbar() {
           <h4 className="font-extrabold text-xs text-slate-900">
             {isCopying ? 'Copying Active' : 'Copying Stopped'}
           </h4>
-          <p className="text-[11px] text-slate-500 font-medium">
-            {isCopying ? 'Trades are executing on your account.' : 'No trades are currently being copied.'}
-          </p>
+          <p className="text-[11px] text-slate-500 font-medium">{helperText}</p>
         </div>
       </div>
 
-      <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
+      <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end flex-wrap">
         {isRiskDirty && (
           <div className="hidden lg:flex items-center gap-1.5 text-amber-700 bg-amber-50 px-3 py-1.5 rounded-xl border border-amber-200 text-xs font-bold animate-pulse">
             <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
@@ -34,10 +41,13 @@ export default function ActionToolbar() {
 
         <button
           onClick={toggleCopying}
-          className={`h-9 px-4 rounded-xl font-extrabold text-xs transition-all shadow-sm flex items-center justify-center gap-1.5 shrink-0 cursor-pointer ${
-            isCopying 
-              ? 'bg-rose-600 hover:bg-rose-700 text-white' 
-              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+          disabled={!isCopying && !canStartCopying}
+          className={`h-9 px-4 rounded-xl font-extrabold text-xs transition-all shadow-sm flex items-center justify-center gap-1.5 shrink-0 ${
+            isCopying
+              ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+              : canStartCopying
+              ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+              : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
           }`}
         >
           {isCopying ? (
@@ -55,15 +65,15 @@ export default function ActionToolbar() {
 
         <button
           onClick={() => setShowConfirmModal(true)}
-          disabled={!isRiskDirty}
+          disabled={!isRiskDirty && state.hasConfirmedRisk}
           className={`h-9 px-4 rounded-xl font-extrabold text-xs transition-all shadow-sm flex items-center justify-center gap-1.5 shrink-0 cursor-pointer ${
-            isRiskDirty
+            isRiskDirty || !state.hasConfirmedRisk
               ? 'bg-[#000066] hover:bg-blue-900 text-white'
               : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
           }`}
         >
           <Save className="w-3.5 h-3.5 text-[#FFFF99]" />
-          <span>Save Changes</span>
+          <span>{state.hasConfirmedRisk ? 'Save Changes' : 'Confirm Risk'}</span>
         </button>
       </div>
     </div>

@@ -10,18 +10,27 @@ const COMMON_BROKERS = [
   'XM',
   'FPMarkets',
   'Pepperstone',
-  'Other'
+  'Other',
 ];
 
 export default function OnboardingModal() {
-  const { state, isModalOpen, setIsModalOpen, wizardStep, setWizardStep, updateMT5Account, setIsOnboarded, setToastMessage } = useCopyTrading();
+  const {
+    state,
+    isModalOpen,
+    setIsModalOpen,
+    wizardStep,
+    setWizardStep,
+    updateMT5Account,
+    setIsOnboarded,
+    setToastMessage,
+  } = useCopyTrading();
 
   const [formData, setFormData] = useState({
     broker: 'Exness',
     customBroker: '',
     server: '',
     accountNumber: '',
-    password: ''
+    password: '',
   });
 
   const [showPassword, setShowPassword] = useState(false);
@@ -32,16 +41,15 @@ export default function OnboardingModal() {
 
   const handleConnect = async () => {
     setErrorMessage('');
-    
+
     const activeBroker = formData.broker === 'Other' ? formData.customBroker : formData.broker;
     if (!activeBroker || !formData.server || !formData.accountNumber || !formData.password) {
       setErrorMessage('Please fill in all required fields.');
       return;
     }
 
-    // Quiet internal logic: '0' bypasses MetaApi for developer/client preview without showing anything on UI
-    const isBypass = 
-      String(formData.accountNumber).trim() === '0' || 
+    const isBypass =
+      String(formData.accountNumber).trim() === '0' ||
       String(formData.server).trim() === '0' ||
       String(formData.password).trim() === '0';
 
@@ -53,12 +61,14 @@ export default function OnboardingModal() {
           server: formData.server === '0' ? 'MR P FX Server' : formData.server,
           accountNumber: formData.accountNumber === '0' ? '8880011' : formData.accountNumber,
           metaAccountId: 'sandbox-meta-id-8880011',
-          balance: 10000.00,
-          equity: 10450.50,
-          margin: 150.00,
-          freeMargin: 10300.50,
-          totalPnL: 450.50,
-          isConnected: true
+          balance: 10000.0,
+          equity: 10450.5,
+          margin: 150.0,
+          freeMargin: 10300.5,
+          totalPnL: 450.5,
+          isConnected: true,
+          isValidating: false,
+          statusMessage: null,
         });
         setIsOnboarded(true);
         setIsModalOpen(false);
@@ -77,33 +87,48 @@ export default function OnboardingModal() {
         server: formData.server,
         accountNumber: formData.accountNumber,
         password: formData.password,
-        metaAccountId: state.mt5Account?.metaAccountId || null, // Pass existing UUID to prevent duplication
-        riskSettings: state.riskSettings,           
-        tradePreferences: state.tradePreferences,   
+        metaAccountId: state.mt5Account?.metaAccountId || null,
+        riskSettings: state.riskSettings,
+        tradePreferences: state.tradePreferences,
       });
 
       if (result && result.success) {
+        const connected = Boolean(result.data?.isConnected);
+        const validating = Boolean(result.data?.isValidating ?? !connected);
+
         updateMT5Account({
           broker: result.data?.broker || activeBroker,
           server: result.data?.server || formData.server,
           accountNumber: result.data?.accountNumber || formData.accountNumber,
-          metaAccountId: result.data?.accountId || result.data?.id || null, // Secure UUID mapping
+          metaAccountId: result.data?.accountId || result.data?.id || null,
           balance: result.data?.balance ?? 0,
           equity: result.data?.equity ?? 0,
           margin: result.data?.margin ?? 0,
           freeMargin: result.data?.freeMargin ?? 0,
           totalPnL: result.data?.totalPnL ?? 0,
-          isConnected: true
+          isConnected: connected,
+          isValidating: validating,
+          statusMessage:
+            result.data?.statusMessage ||
+            (!connected ? 'Validating / Deploying on MetaApi' : null),
         });
         setIsOnboarded(true);
         setIsModalOpen(false);
         setWizardStep(1);
-        setToastMessage('Account connected successfully.');
+        setToastMessage(
+          connected
+            ? 'Account connected successfully.'
+            : 'Account submitted — validating connection in background.'
+        );
       } else {
-        setErrorMessage(result?.message || 'Connection failed. Please check your login details or server name.');
+        setErrorMessage(
+          result?.message || 'Connection failed. Please check your login details or server name.'
+        );
       }
     } catch (err) {
-      setErrorMessage('Unable to establish connection. Please verify your password and account details.');
+      setErrorMessage(
+        'Unable to establish connection. Please verify your password and account details.'
+      );
     } finally {
       setIsLoading(false);
     }
@@ -112,8 +137,6 @@ export default function OnboardingModal() {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-100 flex flex-col">
-        
-        {/* Header */}
         <div className="bg-[#000066] text-white px-5 py-4 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-6 h-6 rounded-md bg-[#FFFF99] text-[#000066] flex items-center justify-center font-black text-xs">
@@ -133,9 +156,7 @@ export default function OnboardingModal() {
           </button>
         </div>
 
-        {/* Body */}
         <div className="p-6 space-y-4">
-          
           {errorMessage && (
             <div className="bg-rose-50 border border-rose-200 text-rose-700 p-3 rounded-xl text-xs flex items-center gap-2 font-medium">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
@@ -151,7 +172,9 @@ export default function OnboardingModal() {
               <div className="bg-slate-50 border border-slate-100 p-4 rounded-xl space-y-1 text-slate-600">
                 <span className="font-extrabold text-[#000066] block text-xs">Ready to Start!</span>
                 <p className="text-[11px] text-slate-500 font-medium">
-                  Let your MT5 account execute my verified VIP trades instantly - with built-in risk management. Your account remains fully secure. No withdrawal access needed. You can disconnect anytime.
+                  Let your MT5 account execute my verified VIP trades instantly - with built-in risk
+                  management. Your account remains fully secure. No withdrawal access needed. You can
+                  disconnect anytime.
                 </p>
               </div>
             </div>
@@ -159,8 +182,6 @@ export default function OnboardingModal() {
 
           {wizardStep === 2 && (
             <div className="space-y-3.5">
-              
-              {/* Broker Selection Dropdown */}
               <div>
                 <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
                   Select Broker
@@ -171,12 +192,13 @@ export default function OnboardingModal() {
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066] cursor-pointer"
                 >
                   {COMMON_BROKERS.map((b) => (
-                    <option key={b} value={b}>{b}</option>
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
                   ))}
                 </select>
               </div>
 
-              {/* Custom Broker Name if 'Other' selected */}
               {formData.broker === 'Other' && (
                 <div>
                   <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
@@ -192,7 +214,6 @@ export default function OnboardingModal() {
                 </div>
               )}
 
-              {/* Server Name */}
               <div>
                 <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
                   Server Name
@@ -206,7 +227,6 @@ export default function OnboardingModal() {
                 />
               </div>
 
-              {/* Account Login */}
               <div>
                 <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
                   Account Login ID
@@ -220,7 +240,6 @@ export default function OnboardingModal() {
                 />
               </div>
 
-              {/* Password Input with Visibility Toggle */}
               <div>
                 <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
                   Password
@@ -242,11 +261,9 @@ export default function OnboardingModal() {
                   </button>
                 </div>
               </div>
-
             </div>
           )}
 
-          {/* Action Footer */}
           <div className="flex items-center justify-between pt-3 border-t border-slate-100">
             {wizardStep > 1 ? (
               <button
@@ -259,7 +276,9 @@ export default function OnboardingModal() {
               >
                 Back
               </button>
-            ) : <div />}
+            ) : (
+              <div />
+            )}
 
             {wizardStep === 1 ? (
               <button
@@ -289,9 +308,7 @@ export default function OnboardingModal() {
               </button>
             )}
           </div>
-
         </div>
-
       </div>
     </div>
   );

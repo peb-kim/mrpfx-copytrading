@@ -1,7 +1,5 @@
 const isValidMetaApiId = (id) => typeof id === 'string' && id.trim().length >= 20;
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 export default async function handler(req, res) {
   const token = process.env.META_API_TOKEN;
   const strategyId = process.env.META_API_STRATEGY_ID;
@@ -24,7 +22,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================================
-  // 1. GET ROUTE: Account Metrics Polling (Direct Terminal Info Fetch)
+  // 1. GET ROUTE: Account Metrics & Connection State Polling
   // =========================================================================
   if (req.method === 'GET') {
     const { accountNumber, metaAccountId } = req.query || {};
@@ -55,10 +53,25 @@ export default async function handler(req, res) {
       }
 
       if (!match) {
-        return res.status(404).json({ message: 'Account not found on MetaApi.' });
+        return res.status(200).json({
+          success: true,
+          data: {
+            accountId: isValidMetaApiId(metaAccountId) ? metaAccountId : null,
+            state: 'DEPLOYING',
+            connectionStatus: 'PENDING_VALIDATION',
+            isValidating: true,
+            isConnected: false,
+            balance: 0,
+            equity: 0,
+            margin: 0,
+            freeMargin: 0,
+            totalPnL: 0,
+          },
+        });
       }
 
       const isConnected = match.state === 'DEPLOYED' && match.connectionStatus === 'CONNECTED';
+      const isValidating = !isConnected;
 
       let balance = match.balance || 0;
       let equity = match.equity || 0;
@@ -92,6 +105,7 @@ export default async function handler(req, res) {
           accountId: match.id,
           state: match.state,
           connectionStatus: match.connectionStatus,
+          isValidating,
           isConnected,
           balance,
           equity,
@@ -126,7 +140,9 @@ export default async function handler(req, res) {
 
   try {
     let subscriberAccountId = isValidMetaApiId(metaAccountId) ? metaAccountId.trim() : null;
-    let newlyProvisioned = false;
+    let isValidating = false;
+    let isConnected = false;
+    let statusMessage = null;
     const accountsEndpoint = `${baseUrl}/users/current/accounts`;
 
     // -----------------------------------------------------------------------
@@ -139,7 +155,11 @@ export default async function handler(req, res) {
             method: 'GET',
             headers: { 'auth-token': token },
           });
-          if (!checkRes.ok) {
+          if (checkRes.ok) {
+            const accInfo = await checkRes.json();
+            isConnected = accInfo.state === 'DEPLOYED' && accInfo.connectionStatus === 'CONNECTED';
+            isValidating = !isConnected;
+          } else {
             subscriberAccountId = null;
           }
         } catch (e) {
@@ -168,6 +188,8 @@ export default async function handler(req, res) {
 
               if (match && isValidMetaApiId(match.id)) {
                 subscriberAccountId = match.id;
+                isConnected = match.state === 'DEPLOYED' && match.connectionStatus === 'CONNECTED';
+                isValidating = !isConnected;
               }
             }
           }
@@ -196,10 +218,17 @@ export default async function handler(req, res) {
           }),
         });
 
-        const accountData = await provisionRes.json();
+        const accountData = await provisionRes.json().catch(() => ({}));
         console.log('MetaApi Provisioning Response:', provisionRes.status, accountData);
 
-        if (!provisionRes.ok) {
+        if (provisionRes.status === 202 || accountData?.error === 'AcceptedError') {
+          isValidating = true;
+          isConnected = false;
+          statusMessage = 'Account validation is in progress on MetaApi.';
+          if (isValidMetaApiId(accountData?.id)) {
+            subscriberAccountId = accountData.id;
+          }
+        } else if (!provisionRes.ok) {
           const rawMsg = (accountData.message || '').toLowerCase();
           let userFriendlyMessage = 'Unable to connect trading account. Please verify your details.';
 
@@ -225,11 +254,10 @@ export default async function handler(req, res) {
           }
 
           return res.status(400).json({ message: userFriendlyMessage });
-        }
-
-        if (isValidMetaApiId(accountData.id)) {
+        } else if (isValidMetaApiId(accountData.id)) {
           subscriberAccountId = accountData.id;
-          newlyProvisioned = true;
+          isConnected = accountData.state === 'DEPLOYED' && accountData.connectionStatus === 'CONNECTED';
+          isValidating = !isConnected;
         }
       }
     }
@@ -241,11 +269,6 @@ export default async function handler(req, res) {
 
     if (strategyId && isValidMetaApiId(subscriberAccountId)) {
       try {
-        // Give CopyFactory 2 time to index a newly provisioned MetaApi account
-        if (newlyProvisioned) {
-          await sleep(4000);
-        }
-
         const targetUrl = `${copyFactoryBaseUrl}/configuration/subscribers/${subscriberAccountId}`;
 
         const allowedSymbolsList = tradePreferences?.allowedSymbols
@@ -288,7 +311,7 @@ export default async function handler(req, res) {
           subscriptions: [subscriptionItem],
         };
 
-        let subRes = await fetch(targetUrl, {
+        const subRes = await fetch(targetUrl, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -296,19 +319,6 @@ export default async function handler(req, res) {
           },
           body: JSON.stringify(subscriberPayload),
         });
-
-        // Retry once after 4s if CopyFactory is still indexing the newly created MetaApi account
-        if (subRes.status === 400 || subRes.status === 404) {
-          await sleep(4000);
-          subRes = await fetch(targetUrl, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              'auth-token': token,
-            },
-            body: JSON.stringify(subscriberPayload),
-          });
-        }
 
         if (!subRes.ok) {
           const subErrData = await subRes.json().catch(() => ({}));
@@ -326,6 +336,9 @@ export default async function handler(req, res) {
       data: {
         accountId: subscriberAccountId,
         subscriptionId: strategyId || null,
+        isValidating,
+        isConnected,
+        statusMessage,
         copyFactoryWarning,
         broker,
         server,
