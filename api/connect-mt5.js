@@ -9,7 +9,6 @@ export default async function handler(req, res) {
     process.env.META_API_COPYFACTORY_URL || 'https://copyfactory-api-v1.london.agiliumtrade.ai'
   ).replace(/\/$/, '');
 
-  // Ensure CopyFactory base always ends with /users/current without duplicating it
   const copyFactoryBaseUrl = rawCopyFactoryUrl.endsWith('/users/current')
     ? rawCopyFactoryUrl
     : `${rawCopyFactoryUrl}/users/current`;
@@ -104,7 +103,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================================
-  // 2. POST ROUTE: Account Connection & CopyFactory Synchronization
+  // 2. POST ROUTE: Account Connection & CopyFactory 2 Synchronization
   // =========================================================================
   if (req.method !== 'POST') {
     return res.status(405).json({ message: 'Method not allowed.' });
@@ -118,7 +117,6 @@ export default async function handler(req, res) {
     riskSettings,
     tradePreferences,
     action,
-    subscriberSubscriptionId,
     metaAccountId,
   } = req.body || {};
 
@@ -228,21 +226,13 @@ export default async function handler(req, res) {
     }
 
     // -----------------------------------------------------------------------
-    // B. CopyFactory Strategy Subscription Linking / Mid-Session Updating
+    // B. CopyFactory 2 Subscriber Configuration (PUT /configuration/subscribers/:id)
     // -----------------------------------------------------------------------
-    let activeSubscriptionId = subscriberSubscriptionId || null;
     let copyFactoryWarning = null;
 
     if (strategyId && subscriberAccountId) {
       try {
-        const isUpdate = action === 'update_risk';
-
-        const targetUrl =
-          isUpdate && activeSubscriptionId
-            ? `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions/${activeSubscriptionId}`
-            : `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions`;
-
-        const httpMethod = isUpdate && activeSubscriptionId ? 'PUT' : 'POST';
+        const targetUrl = `${copyFactoryBaseUrl}/configuration/subscribers/${subscriberAccountId}`;
 
         const allowedSymbolsList = tradePreferences?.allowedSymbols
           ? Object.keys(tradePreferences.allowedSymbols).filter((sym) => tradePreferences.allowedSymbols[sym])
@@ -255,38 +245,47 @@ export default async function handler(req, res) {
             ? ['sell']
             : ['buy', 'sell'];
 
-        const subscriptionPayload = {
-          subscriberAccountId: subscriberAccountId,
-          mode: riskSettings?.mode === 'fixed_lot' ? 'fixed' : 'proportional',
-          multiplier:
-            riskSettings?.mode === 'fixed_lot'
-              ? undefined
-              : riskSettings?.riskPerTrade
-              ? Number(riskSettings.riskPerTrade) / 1.5
-              : 1,
-          fixedVolume: riskSettings?.mode === 'fixed_lot' ? Number(riskSettings.fixedLotSize || 0.10) : undefined,
-          maxRisk: riskSettings?.maxOverallLoss ? Number(riskSettings.maxOverallLoss) / 100 : 0.10,
-          includedSymbols: allowedSymbolsList && allowedSymbolsList.length > 0 ? allowedSymbolsList : undefined,
+        const isFixedLot = riskSettings?.mode === 'fixed_lot';
+
+        const subscriptionItem = {
+          strategyId: String(strategyId).trim(),
+          multiplier: isFixedLot
+            ? 1
+            : riskSettings?.riskPerTrade
+            ? Number(riskSettings.riskPerTrade) / 1.5
+            : 1,
+          tradeSizeScaling: isFixedLot
+            ? {
+                mode: 'fixedVolume',
+                fixedVolume: Number(riskSettings.fixedLotSize || 0.10),
+              }
+            : {
+                mode: 'balance',
+              },
+          maxTradeRisk: riskSettings?.maxOverallLoss ? Number(riskSettings.maxOverallLoss) / 100 : 0.10,
           allowedSides: allowedSidesList,
+          ...(allowedSymbolsList && allowedSymbolsList.length > 0
+            ? { symbolFilter: { included: allowedSymbolsList } }
+            : {}),
+        };
+
+        const subscriberPayload = {
+          name: `MR P FX Subscriber - ${accountNumber || subscriberAccountId}`,
+          subscriptions: [subscriptionItem],
         };
 
         const subRes = await fetch(targetUrl, {
-          method: httpMethod,
+          method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
             'auth-token': token,
           },
-          body: JSON.stringify(subscriptionPayload),
+          body: JSON.stringify(subscriberPayload),
         });
 
-        if (subRes.ok) {
-          const subData = await subRes.json().catch(() => ({}));
-          if (subData.id) {
-            activeSubscriptionId = subData.id;
-          }
-        } else {
+        if (!subRes.ok) {
           const subErrData = await subRes.json().catch(() => ({}));
-          copyFactoryWarning = subErrData.message || 'CopyFactory subscription linking returned an error.';
+          copyFactoryWarning = subErrData.message || 'CopyFactory subscriber configuration returned an error.';
           console.warn('CopyFactory linking warning:', subErrData);
         }
       } catch (subErr) {
@@ -299,7 +298,7 @@ export default async function handler(req, res) {
       success: true,
       data: {
         accountId: subscriberAccountId,
-        subscriptionId: activeSubscriptionId,
+        subscriptionId: strategyId || null,
         copyFactoryWarning,
         broker,
         server,
