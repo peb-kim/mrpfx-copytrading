@@ -2,11 +2,12 @@ export default async function handler(req, res) {
   const token = process.env.META_API_TOKEN;
   const strategyId = process.env.META_API_STRATEGY_ID;
   const baseUrl = process.env.META_API_URL || 'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai';
-  const copyFactoryBaseUrl = 'https://copy-factory-api-v1.agiliumtrade.agiliumtrade.ai/users/current';
+  const copyFactoryBaseUrl =
+    process.env.META_API_COPYFACTORY_URL || 'https://copy-factory-api-v1.agiliumtrade.agiliumtrade.ai/users/current';
 
   if (!token) {
-    return res.status(500).json({ 
-      message: 'System setup incomplete. Please contact support.' 
+    return res.status(500).json({
+      message: 'System setup incomplete. Please contact support.',
     });
   }
 
@@ -33,7 +34,6 @@ export default async function handler(req, res) {
         return res.status(400).json({ message: 'Failed to fetch account metrics.' });
       }
 
-      // Exact match via MetaApi UUID first, fallback to Login string match
       let match = null;
       if (metaAccountId) {
         match = accounts.find((acc) => acc.id === metaAccountId);
@@ -48,7 +48,6 @@ export default async function handler(req, res) {
 
       const isConnected = match.state === 'DEPLOYED' && match.connectionStatus === 'CONNECTED';
 
-      // Fetch precise true balance and equity directly from MetaApi account information endpoint
       let balance = match.balance || 0;
       let equity = match.equity || 0;
       let margin = match.margin || 0;
@@ -56,10 +55,13 @@ export default async function handler(req, res) {
 
       if (isConnected) {
         try {
-          const infoRes = await fetch(`${baseUrl.replace(/\/$/, '')}/users/current/accounts/${match.id}/account-information`, {
-            method: 'GET',
-            headers: { 'auth-token': token },
-          });
+          const infoRes = await fetch(
+            `${baseUrl.replace(/\/$/, '')}/users/current/accounts/${match.id}/account-information`,
+            {
+              method: 'GET',
+              headers: { 'auth-token': token },
+            }
+          );
           if (infoRes.ok) {
             const infoData = await infoRes.json();
             balance = infoData.balance ?? balance;
@@ -99,16 +101,16 @@ export default async function handler(req, res) {
     return res.status(405).json({ message: 'Method not allowed.' });
   }
 
-  const { 
-    broker, 
-    server, 
-    accountNumber, 
-    password, 
-    riskSettings, 
-    tradePreferences, 
-    action, 
-    subscriberSubscriptionId, 
-    metaAccountId 
+  const {
+    broker,
+    server,
+    accountNumber,
+    password,
+    riskSettings,
+    tradePreferences,
+    action,
+    subscriberSubscriptionId,
+    metaAccountId,
   } = req.body || {};
 
   try {
@@ -116,11 +118,9 @@ export default async function handler(req, res) {
     const accountsEndpoint = `${baseUrl.replace(/\/$/, '')}/users/current/accounts`;
 
     // -----------------------------------------------------------------------
-    // A. Bulletproof Deduplication & Provisioning Phase
+    // A. Deduplication & Provisioning Phase
     // -----------------------------------------------------------------------
     if (action !== 'update_risk') {
-      
-      // Step A1: Verify existing metaAccountId directly on MetaApi
       if (subscriberAccountId) {
         try {
           const checkRes = await fetch(`${accountsEndpoint}/${subscriberAccountId}`, {
@@ -128,14 +128,13 @@ export default async function handler(req, res) {
             headers: { 'auth-token': token },
           });
           if (!checkRes.ok) {
-            subscriberAccountId = null; // Stale ID, force re-scan
+            subscriberAccountId = null;
           }
         } catch (e) {
           subscriberAccountId = null;
         }
       }
 
-      // Step A2: Compound scan by exact Login ID + Server Name to prevent duplicates
       if (!subscriberAccountId) {
         try {
           const existingRes = await fetch(accountsEndpoint, {
@@ -152,7 +151,7 @@ export default async function handler(req, res) {
               const match = existingAccounts.find((acc) => {
                 const accLogin = String(acc.login || '').trim();
                 const accServer = String(acc.server || '').trim().toLowerCase();
-                return accLogin === cleanLogin && accServer === cleanServer;
+                return accLogin === cleanLogin && (!cleanServer || accServer === cleanServer);
               });
 
               if (match) {
@@ -165,7 +164,6 @@ export default async function handler(req, res) {
         }
       }
 
-      // Step A3: Provision ONLY if no matching instance exists anywhere
       if (!subscriberAccountId) {
         const provisionRes = await fetch(accountsEndpoint, {
           method: 'POST',
@@ -192,12 +190,25 @@ export default async function handler(req, res) {
           const rawMsg = (accountData.message || '').toLowerCase();
           let userFriendlyMessage = 'Unable to connect trading account. Please verify your details.';
 
-          if (rawMsg.includes('invalid credentials') || rawMsg.includes('auth') || rawMsg.includes('login') || rawMsg.includes('password')) {
-            userFriendlyMessage = 'Incorrect login ID or investor password. Please double-check your credentials and try again.';
+          if (
+            rawMsg.includes('invalid credentials') ||
+            rawMsg.includes('auth') ||
+            rawMsg.includes('login') ||
+            rawMsg.includes('password')
+          ) {
+            userFriendlyMessage =
+              'Incorrect login ID or investor password. Please double-check your credentials and try again.';
           } else if (rawMsg.includes('server') || rawMsg.includes('broker')) {
-            userFriendlyMessage = 'Trading server not found. Please confirm your broker server name (e.g. Exness-MT5Real).';
-          } else if (rawMsg.includes('top up') || rawMsg.includes('subscription') || rawMsg.includes('limit') || rawMsg.includes('quota')) {
-            userFriendlyMessage = 'Connection service limit reached or undergoing maintenance. Please contact support.';
+            userFriendlyMessage =
+              'Trading server not found. Please confirm your broker server name (e.g. Exness-MT5Real).';
+          } else if (
+            rawMsg.includes('top up') ||
+            rawMsg.includes('subscription') ||
+            rawMsg.includes('limit') ||
+            rawMsg.includes('quota')
+          ) {
+            userFriendlyMessage =
+              'Connection service limit reached or undergoing maintenance. Please contact support.';
           }
 
           return res.status(400).json({ message: userFriendlyMessage });
@@ -211,14 +222,16 @@ export default async function handler(req, res) {
     // B. CopyFactory Strategy Subscription Linking / Mid-Session Updating
     // -----------------------------------------------------------------------
     let activeSubscriptionId = subscriberSubscriptionId || null;
+    let copyFactoryWarning = null;
 
     if (strategyId && subscriberAccountId) {
       try {
         const isUpdate = action === 'update_risk';
-        
-        const targetUrl = isUpdate && activeSubscriptionId
-          ? `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions/${activeSubscriptionId}`
-          : `${copyFactoryBaseUrl}/strategies/${strategyId}/subscriptions`;
+
+        const targetUrl =
+          isUpdate && activeSubscriptionId
+            ? `${copyFactoryBaseUrl.replace(/\/$/, '')}/strategies/${strategyId}/subscriptions/${activeSubscriptionId}`
+            : `${copyFactoryBaseUrl.replace(/\/$/, '')}/strategies/${strategyId}/subscriptions`;
 
         const httpMethod = isUpdate && activeSubscriptionId ? 'PUT' : 'POST';
 
@@ -226,16 +239,22 @@ export default async function handler(req, res) {
           ? Object.keys(tradePreferences.allowedSymbols).filter((sym) => tradePreferences.allowedSymbols[sym])
           : undefined;
 
-        const allowedSidesList = tradePreferences?.tradeDirection === 'buy_only'
-          ? ['buy']
-          : tradePreferences?.tradeDirection === 'sell_only'
-          ? ['sell']
-          : ['buy', 'sell'];
+        const allowedSidesList =
+          tradePreferences?.tradeDirection === 'buy_only'
+            ? ['buy']
+            : tradePreferences?.tradeDirection === 'sell_only'
+            ? ['sell']
+            : ['buy', 'sell'];
 
         const subscriptionPayload = {
           subscriberAccountId: subscriberAccountId,
           mode: riskSettings?.mode === 'fixed_lot' ? 'fixed' : 'proportional',
-          multiplier: riskSettings?.mode === 'fixed_lot' ? undefined : (riskSettings?.riskPerTrade ? Number(riskSettings.riskPerTrade) / 1.5 : 1),
+          multiplier:
+            riskSettings?.mode === 'fixed_lot'
+              ? undefined
+              : riskSettings?.riskPerTrade
+              ? Number(riskSettings.riskPerTrade) / 1.5
+              : 1,
           fixedVolume: riskSettings?.mode === 'fixed_lot' ? Number(riskSettings.fixedLotSize || 0.10) : undefined,
           maxRisk: riskSettings?.maxOverallLoss ? Number(riskSettings.maxOverallLoss) / 100 : 0.10,
           includedSymbols: allowedSymbolsList && allowedSymbolsList.length > 0 ? allowedSymbolsList : undefined,
@@ -258,9 +277,11 @@ export default async function handler(req, res) {
           }
         } else {
           const subErrData = await subRes.json().catch(() => ({}));
+          copyFactoryWarning = subErrData.message || 'CopyFactory subscription linking returned an error.';
           console.warn('CopyFactory linking warning:', subErrData);
         }
       } catch (subErr) {
+        copyFactoryWarning = subErr?.cause?.code || subErr?.message || 'CopyFactory connection error.';
         console.error('CopyFactory subscription execution error:', subErr);
       }
     }
@@ -270,6 +291,7 @@ export default async function handler(req, res) {
       data: {
         accountId: subscriberAccountId,
         subscriptionId: activeSubscriptionId,
+        copyFactoryWarning,
         broker,
         server,
         accountNumber,
@@ -280,11 +302,10 @@ export default async function handler(req, res) {
         totalPnL: 0,
       },
     });
-
   } catch (err) {
     console.error('MetaApi Proxy Execution Error:', err);
-    return res.status(500).json({ 
-      message: 'Connection process encountered an error. Please try again.' 
+    return res.status(500).json({
+      message: 'Connection process encountered an error. Please try again.',
     });
   }
 }

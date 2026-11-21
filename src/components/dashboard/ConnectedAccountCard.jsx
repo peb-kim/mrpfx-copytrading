@@ -13,19 +13,32 @@ export default function ConnectedAccountCard() {
     setIsDeleting(true);
 
     try {
-      const endpoint = import.meta.env.VITE_BACKEND_ENDPOINT || '/api/delete-mt5';
-      
-      await fetch(endpoint, {
+      await fetch('/api/delete-mt5', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountNumber: mt5Account.accountNumber })
+        body: JSON.stringify({
+          accountNumber: mt5Account.accountNumber,
+          accountId: mt5Account.metaAccountId,
+        }),
       });
     } catch (err) {
-      // Fall through to guarantee disconnect execution
+      console.error('Disconnect request error:', err);
     } finally {
       setIsDeleting(false);
       setShowDeleteModal(false);
-      updateMT5Account({ isConnected: false });
+      updateMT5Account({
+        isConnected: false,
+        broker: '',
+        server: '',
+        accountNumber: '',
+        metaAccountId: null,
+        subscriptionId: null,
+        balance: 0,
+        equity: 0,
+        margin: 0,
+        freeMargin: 0,
+        totalPnL: 0,
+      });
       setIsOnboarded(false);
       setToastMessage('Account disconnected successfully.');
     }
@@ -60,7 +73,7 @@ export default function ConnectedAccountCard() {
 
           <div className="flex items-center gap-1 self-end sm:self-auto shrink-0">
             <button
-              onClick={syncAccountData}
+              onClick={() => syncAccountData(false)}
               disabled={isSyncing}
               className="text-slate-400 hover:text-[#000066] p-2 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
               title="Refresh Account Data"
@@ -78,9 +91,8 @@ export default function ConnectedAccountCard() {
           </div>
         </div>
 
-        {/* Metrics Section: Strictly 3 columns side-by-side with wrapping allowed instead of truncation */}
+        {/* Metrics Section */}
         <div className="grid grid-cols-3 gap-2">
-          
           <div className="bg-slate-50 p-2.5 sm:p-3 rounded-xl border border-slate-100 flex flex-col justify-center">
             <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block mb-0.5">
               Balance
@@ -110,7 +122,6 @@ export default function ConnectedAccountCard() {
               <span>{pnlStr}</span>
             </span>
           </div>
-
         </div>
 
         {/* Footer Section */}

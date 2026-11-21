@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 
 const CopyTradingContext = createContext(null);
 
+const SESSION_KEY = 'mrpfx_active_session';
+
 const INITIAL_STATE = {
   isOnboarded: false,
   isModalOpen: false,
@@ -23,7 +25,7 @@ const INITIAL_STATE = {
     subscriptionId: null,
   },
   riskSettings: {
-    mode: 'equity_percent',
+    mode: 'equity_percent', // 'equity_percent' | 'fixed_lot'
     riskPerTrade: 1.5,
     fixedLotSize: 0.10,
     maxDailyLoss: 5.0,
@@ -38,21 +40,75 @@ const INITIAL_STATE = {
       BTCUSD: true,
     },
   },
-  tradeHistory: [], // Guaranteed empty array, zero mock data
+  tradeHistory: [], // Strictly empty on mount; never hydrated from storage
 };
 
 export function CopyTradingProvider({ children }) {
-  const [state, setState] = useState(INITIAL_STATE);
+  const [state, setState] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem(SESSION_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const hasConnectedAccount = Boolean(
+          parsed?.mt5Account?.isConnected || parsed?.mt5Account?.accountNumber
+        );
+
+        return {
+          ...INITIAL_STATE,
+          isOnboarded: hasConnectedAccount,
+          isCopying: Boolean(parsed?.isCopying),
+          mt5Account: {
+            ...INITIAL_STATE.mt5Account,
+            ...(parsed?.mt5Account || {}),
+            isConnected: hasConnectedAccount,
+          },
+          riskSettings: {
+            ...INITIAL_STATE.riskSettings,
+            ...(parsed?.riskSettings || {}),
+          },
+          tradePreferences: {
+            ...INITIAL_STATE.tradePreferences,
+            ...(parsed?.tradePreferences || {}),
+          },
+          tradeHistory: [],
+        };
+      }
+    } catch (e) {
+      console.error('Failed to restore session state:', e);
+    }
+    return INITIAL_STATE;
+  });
 
   const [pendingRiskSettings, setPendingRiskSettings] = useState(state.riskSettings);
   const [isRiskDirty, setIsRiskDirty] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
 
+  useEffect(() => {
+    try {
+      if (state.isOnboarded && state.mt5Account.isConnected) {
+        sessionStorage.setItem(
+          SESSION_KEY,
+          JSON.stringify({
+            isOnboarded: state.isOnboarded,
+            isCopying: state.isCopying,
+            mt5Account: state.mt5Account,
+            riskSettings: state.riskSettings,
+            tradePreferences: state.tradePreferences,
+          })
+        );
+      } else {
+        sessionStorage.removeItem(SESSION_KEY);
+      }
+    } catch (e) {
+      console.error('Failed to save session state:', e);
+    }
+  }, [state.isOnboarded, state.isCopying, state.mt5Account, state.riskSettings, state.tradePreferences]);
+
   const setToastMessage = (msg) => setState((prev) => ({ ...prev, toastMessage: msg }));
   const setIsOnboarded = (status) => setState((prev) => ({ ...prev, isOnboarded: status }));
   const setIsModalOpen = (open) => setState((prev) => ({ ...prev, isModalOpen: open }));
   const setWizardStep = (step) => setState((prev) => ({ ...prev, wizardStep: step }));
-  
+
   const toggleCopying = () => {
     const nextState = !state.isCopying;
     setState((prev) => ({ ...prev, isCopying: nextState }));
@@ -60,14 +116,14 @@ export function CopyTradingProvider({ children }) {
   };
 
   const updateMT5Account = (details) => {
+    const connected = details?.isConnected !== undefined ? Boolean(details.isConnected) : true;
     setState((prev) => ({
       ...prev,
-      isOnboarded: true,
-      mt5Account: { ...prev.mt5Account, ...details, isConnected: true },
+      isOnboarded: connected,
+      mt5Account: { ...prev.mt5Account, ...details, isConnected: connected },
     }));
   };
 
-  // Sync true account data from backend / MetaApi
   const syncAccountData = useCallback(async (isSilent = false) => {
     if (!state.mt5Account.isConnected || !state.mt5Account.accountNumber) return;
 
@@ -81,7 +137,7 @@ export function CopyTradingProvider({ children }) {
     }
 
     try {
-      const queryParam = state.mt5Account.metaAccountId 
+      const queryParam = state.mt5Account.metaAccountId
         ? `metaAccountId=${encodeURIComponent(state.mt5Account.metaAccountId)}`
         : `accountNumber=${encodeURIComponent(state.mt5Account.accountNumber)}`;
 
@@ -113,7 +169,6 @@ export function CopyTradingProvider({ children }) {
     }
   }, [state.mt5Account.isConnected, state.mt5Account.accountNumber, state.mt5Account.metaAccountId]);
 
-  // Automatic 10-Second Background Polling Loop
   useEffect(() => {
     if (!state.mt5Account?.isConnected || state.mt5Account?.accountNumber === '8880011') return;
 
