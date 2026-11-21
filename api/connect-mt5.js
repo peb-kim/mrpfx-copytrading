@@ -1,3 +1,7 @@
+const isValidMetaApiId = (id) => typeof id === 'string' && id.trim().length >= 20;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export default async function handler(req, res) {
   const token = process.env.META_API_TOKEN;
   const strategyId = process.env.META_API_STRATEGY_ID;
@@ -43,7 +47,7 @@ export default async function handler(req, res) {
       }
 
       let match = null;
-      if (metaAccountId) {
+      if (isValidMetaApiId(metaAccountId)) {
         match = accounts.find((acc) => acc.id === metaAccountId);
       }
       if (!match && accountNumber) {
@@ -121,7 +125,8 @@ export default async function handler(req, res) {
   } = req.body || {};
 
   try {
-    let subscriberAccountId = metaAccountId || null;
+    let subscriberAccountId = isValidMetaApiId(metaAccountId) ? metaAccountId.trim() : null;
+    let newlyProvisioned = false;
     const accountsEndpoint = `${baseUrl}/users/current/accounts`;
 
     // -----------------------------------------------------------------------
@@ -161,7 +166,7 @@ export default async function handler(req, res) {
                 return accLogin === cleanLogin && (!cleanServer || accServer === cleanServer);
               });
 
-              if (match) {
+              if (match && isValidMetaApiId(match.id)) {
                 subscriberAccountId = match.id;
               }
             }
@@ -192,6 +197,7 @@ export default async function handler(req, res) {
         });
 
         const accountData = await provisionRes.json();
+        console.log('MetaApi Provisioning Response:', provisionRes.status, accountData);
 
         if (!provisionRes.ok) {
           const rawMsg = (accountData.message || '').toLowerCase();
@@ -221,7 +227,10 @@ export default async function handler(req, res) {
           return res.status(400).json({ message: userFriendlyMessage });
         }
 
-        subscriberAccountId = accountData.id;
+        if (isValidMetaApiId(accountData.id)) {
+          subscriberAccountId = accountData.id;
+          newlyProvisioned = true;
+        }
       }
     }
 
@@ -230,8 +239,13 @@ export default async function handler(req, res) {
     // -----------------------------------------------------------------------
     let copyFactoryWarning = null;
 
-    if (strategyId && subscriberAccountId) {
+    if (strategyId && isValidMetaApiId(subscriberAccountId)) {
       try {
+        // Give CopyFactory 2 time to index a newly provisioned MetaApi account
+        if (newlyProvisioned) {
+          await sleep(4000);
+        }
+
         const targetUrl = `${copyFactoryBaseUrl}/configuration/subscribers/${subscriberAccountId}`;
 
         const allowedSymbolsList = tradePreferences?.allowedSymbols
@@ -274,7 +288,7 @@ export default async function handler(req, res) {
           subscriptions: [subscriptionItem],
         };
 
-        const subRes = await fetch(targetUrl, {
+        let subRes = await fetch(targetUrl, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -282,6 +296,19 @@ export default async function handler(req, res) {
           },
           body: JSON.stringify(subscriberPayload),
         });
+
+        // Retry once after 4s if CopyFactory is still indexing the newly created MetaApi account
+        if (subRes.status === 400 || subRes.status === 404) {
+          await sleep(4000);
+          subRes = await fetch(targetUrl, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              'auth-token': token,
+            },
+            body: JSON.stringify(subscriberPayload),
+          });
+        }
 
         if (!subRes.ok) {
           const subErrData = await subRes.json().catch(() => ({}));
