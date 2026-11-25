@@ -1,4 +1,131 @@
+import crypto from 'crypto';
+
 const isValidMetaApiId = (id) => typeof id === 'string' && id.trim().length >= 20;
+
+const isLiveConnectionStatus = (status) =>
+  status === 'CONNECTED' || status === 'PARTIALLY_CONNECTED';
+
+const createTransactionId = () => crypto.randomBytes(16).toString('hex');
+
+const getClientApiBaseUrl = (region) => {
+  const cleanRegion = String(region || 'london').trim().toLowerCase() || 'london';
+  return `https://mt-client-api-v1.${cleanRegion}.agiliumtrade.ai`;
+};
+
+async function fetchAccountMetricsFromClientApi({ token, accountId, region, fallback }) {
+  const clientBase = getClientApiBaseUrl(region);
+  const headers = {
+    'auth-token': token,
+    Accept: 'application/json',
+  };
+
+  let balance = fallback?.balance ?? 0;
+  let equity = fallback?.equity ?? 0;
+  let margin = fallback?.margin ?? 0;
+  let freeMargin = fallback?.freeMargin ?? 0;
+  let tradeHistory = [];
+
+  try {
+    const infoRes = await fetch(
+      `${clientBase}/users/current/accounts/${accountId}/account-information`,
+      { method: 'GET', headers }
+    );
+    if (infoRes.ok) {
+      const infoData = await infoRes.json();
+      balance = infoData.balance ?? balance;
+      equity = infoData.equity ?? equity;
+      margin = infoData.margin ?? margin;
+      freeMargin = infoData.freeMargin ?? freeMargin;
+    }
+  } catch (infoErr) {
+    console.warn('Client API account-information fetch fallback:', infoErr);
+  }
+
+  try {
+    const endIso = new Date().toISOString();
+    const startIso = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+    const dealsRes = await fetch(
+      `${clientBase}/users/current/accounts/${accountId}/history-deals/time/${encodeURIComponent(startIso)}/${encodeURIComponent(endIso)}`,
+      { method: 'GET', headers }
+    );
+    if (dealsRes.ok) {
+      const dealsData = await dealsRes.json();
+      const rawDeals = Array.isArray(dealsData)
+        ? dealsData
+        : Array.isArray(dealsData?.deals)
+        ? dealsData.deals
+        : [];
+      tradeHistory = rawDeals.slice(-50).reverse().map((deal, idx) => ({
+        id: deal.id || deal.positionId || `deal-${idx}`,
+        symbol: deal.symbol || '',
+        type: deal.type || '',
+        volume: deal.volume ?? 0,
+        openPrice: deal.openPrice ?? deal.price ?? 0,
+        closePrice: deal.price ?? 0,
+        profit: deal.profit ?? 0,
+        time: deal.time || '',
+      }));
+    }
+  } catch (dealsErr) {
+    console.warn('Client API history-deals fetch fallback:', dealsErr);
+  }
+
+  return {
+    balance,
+    equity,
+    margin,
+    freeMargin,
+    totalPnL: Number(equity) - Number(balance),
+    tradeHistory,
+  };
+}
+
+async function provisionAccountWithRetry({
+  accountsEndpoint,
+  token,
+  payload,
+  maxAttempts = 8,
+  delayMs = 2500,
+}) {
+  const transactionId = createTransactionId();
+  let lastData = {};
+  let lastStatus = 202;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(accountsEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'auth-token': token,
+        'transaction-id': transactionId,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    lastStatus = res.status;
+    lastData = await res.json().catch(() => ({}));
+
+    if (res.ok && res.status !== 202) {
+      return { ok: true, status: res.status, data: lastData, pending: false };
+    }
+
+    const isAccepted = res.status === 202 || lastData?.error === 'AcceptedError';
+    if (!isAccepted) {
+      return { ok: false, status: res.status, data: lastData, pending: false };
+    }
+
+    if (isValidMetaApiId(lastData?.id)) {
+      return { ok: true, status: res.status, data: lastData, pending: true };
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  return { ok: true, status: lastStatus, data: lastData, pending: true };
+}
 
 export default async function handler(req, res) {
   const token = process.env.META_API_TOKEN;
@@ -22,7 +149,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================================
-  // 1. GET ROUTE: Account Metrics & Connection State Polling
+  // 1. GET ROUTE: Account Metrics, Trade History & Connection State Polling
   // =========================================================================
   if (req.method === 'GET') {
     const { accountNumber, metaAccountId } = req.query || {};
@@ -35,7 +162,7 @@ export default async function handler(req, res) {
       const accountsUrl = `${baseUrl}/users/current/accounts`;
       const response = await fetch(accountsUrl, {
         method: 'GET',
-        headers: { 'auth-token': token },
+        headers: { 'auth-token': token, Accept: 'application/json' },
       });
 
       const accounts = await response.json();
@@ -46,10 +173,12 @@ export default async function handler(req, res) {
 
       let match = null;
       if (isValidMetaApiId(metaAccountId)) {
-        match = accounts.find((acc) => acc.id === metaAccountId);
+        match = accounts.find((acc) => acc.id === metaAccountId || acc._id === metaAccountId);
       }
       if (!match && accountNumber) {
-        match = accounts.find((acc) => String(acc.login).trim() === String(accountNumber).trim());
+        match = accounts.find(
+          (acc) => String(acc.login).trim() === String(accountNumber).trim()
+        );
       }
 
       if (!match) {
@@ -66,52 +195,42 @@ export default async function handler(req, res) {
             margin: 0,
             freeMargin: 0,
             totalPnL: 0,
+            tradeHistory: [],
           },
         });
       }
 
-      const isConnected = match.state === 'DEPLOYED' && match.connectionStatus === 'CONNECTED';
+      const resolvedId = match.id || match._id;
+      const isConnected =
+        match.state === 'DEPLOYED' && isLiveConnectionStatus(match.connectionStatus);
       const isValidating = !isConnected;
 
-      let balance = match.balance || 0;
-      let equity = match.equity || 0;
-      let margin = match.margin || 0;
-      let freeMargin = match.freeMargin || 0;
-
-      if (isConnected) {
-        try {
-          const infoRes = await fetch(
-            `${baseUrl}/users/current/accounts/${match.id}/account-information`,
-            {
-              method: 'GET',
-              headers: { 'auth-token': token },
-            }
-          );
-          if (infoRes.ok) {
-            const infoData = await infoRes.json();
-            balance = infoData.balance ?? balance;
-            equity = infoData.equity ?? equity;
-            margin = infoData.margin ?? margin;
-            freeMargin = infoData.freeMargin ?? freeMargin;
-          }
-        } catch (infoErr) {
-          console.warn('Detailed account info fallback used summary metrics:', infoErr);
-        }
-      }
+      const metrics = isConnected
+        ? await fetchAccountMetricsFromClientApi({
+            token,
+            accountId: resolvedId,
+            region: match.region,
+            fallback: match,
+          })
+        : {
+            balance: match.balance || 0,
+            equity: match.equity || 0,
+            margin: match.margin || 0,
+            freeMargin: match.freeMargin || 0,
+            totalPnL: (match.equity || 0) - (match.balance || 0),
+            tradeHistory: [],
+          };
 
       return res.status(200).json({
         success: true,
         data: {
-          accountId: match.id,
+          accountId: resolvedId,
+          region: match.region || 'london',
           state: match.state,
           connectionStatus: match.connectionStatus,
           isValidating,
           isConnected,
-          balance,
-          equity,
-          margin,
-          freeMargin,
-          totalPnL: equity - balance,
+          ...metrics,
         },
       });
     } catch (err) {
@@ -140,24 +259,27 @@ export default async function handler(req, res) {
 
   try {
     let subscriberAccountId = isValidMetaApiId(metaAccountId) ? metaAccountId.trim() : null;
+    let accountRegion = 'london';
     let isValidating = false;
     let isConnected = false;
     let statusMessage = null;
     const accountsEndpoint = `${baseUrl}/users/current/accounts`;
 
     // -----------------------------------------------------------------------
-    // A. Deduplication & Provisioning Phase
+    // A. Deduplication & Provisioning Phase (with 202 transaction-id retry)
     // -----------------------------------------------------------------------
     if (action !== 'update_risk') {
       if (subscriberAccountId) {
         try {
           const checkRes = await fetch(`${accountsEndpoint}/${subscriberAccountId}`, {
             method: 'GET',
-            headers: { 'auth-token': token },
+            headers: { 'auth-token': token, Accept: 'application/json' },
           });
           if (checkRes.ok) {
             const accInfo = await checkRes.json();
-            isConnected = accInfo.state === 'DEPLOYED' && accInfo.connectionStatus === 'CONNECTED';
+            accountRegion = accInfo.region || accountRegion;
+            isConnected =
+              accInfo.state === 'DEPLOYED' && isLiveConnectionStatus(accInfo.connectionStatus);
             isValidating = !isConnected;
           } else {
             subscriberAccountId = null;
@@ -167,11 +289,11 @@ export default async function handler(req, res) {
         }
       }
 
-      if (!subscriberAccountId) {
+      if (!subscriberAccountId && accountNumber) {
         try {
           const existingRes = await fetch(accountsEndpoint, {
             method: 'GET',
-            headers: { 'auth-token': token },
+            headers: { 'auth-token': token, Accept: 'application/json' },
           });
 
           if (existingRes.ok) {
@@ -186,9 +308,12 @@ export default async function handler(req, res) {
                 return accLogin === cleanLogin && (!cleanServer || accServer === cleanServer);
               });
 
-              if (match && isValidMetaApiId(match.id)) {
-                subscriberAccountId = match.id;
-                isConnected = match.state === 'DEPLOYED' && match.connectionStatus === 'CONNECTED';
+              const matchedId = match?.id || match?._id;
+              if (match && isValidMetaApiId(matchedId)) {
+                subscriberAccountId = matchedId;
+                accountRegion = match.region || accountRegion;
+                isConnected =
+                  match.state === 'DEPLOYED' && isLiveConnectionStatus(match.connectionStatus);
                 isValidating = !isConnected;
               }
             }
@@ -199,38 +324,31 @@ export default async function handler(req, res) {
       }
 
       if (!subscriberAccountId) {
-        const provisionRes = await fetch(accountsEndpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'auth-token': token,
-          },
-          body: JSON.stringify({
+        const provisionResult = await provisionAccountWithRetry({
+          accountsEndpoint,
+          token,
+          payload: {
             name: `MR P FX Subscriber - ${accountNumber}`,
-            type: 'cloud',
+            type: 'cloud-g2',
             login: String(accountNumber).trim(),
             password: String(password),
             server: String(server).trim(),
             platform: 'mt5',
-            application: 'CopyFactory',
+            region: 'london',
+            application: 'MetaApi',
             copyFactoryRoles: ['SUBSCRIBER'],
             magic: 100001,
-          }),
+          },
         });
 
-        const accountData = await provisionRes.json().catch(() => ({}));
-        console.log('MetaApi Provisioning Response:', provisionRes.status, accountData);
+        const accountData = provisionResult.data || {};
+        const provisionedId = accountData.id || accountData._id;
+        console.log('MetaApi Provisioning Result:', provisionResult.status, accountData);
 
-        if (provisionRes.status === 202 || accountData?.error === 'AcceptedError') {
-          isValidating = true;
-          isConnected = false;
-          statusMessage = 'Account validation is in progress on MetaApi.';
-          if (isValidMetaApiId(accountData?.id)) {
-            subscriberAccountId = accountData.id;
-          }
-        } else if (!provisionRes.ok) {
+        if (!provisionResult.ok) {
           const rawMsg = (accountData.message || '').toLowerCase();
-          let userFriendlyMessage = 'Unable to connect trading account. Please verify your details.';
+          let userFriendlyMessage =
+            'Unable to connect trading account. Please verify your details.';
 
           if (
             rawMsg.includes('invalid credentials') ||
@@ -254,9 +372,21 @@ export default async function handler(req, res) {
           }
 
           return res.status(400).json({ message: userFriendlyMessage });
-        } else if (isValidMetaApiId(accountData.id)) {
-          subscriberAccountId = accountData.id;
-          isConnected = accountData.state === 'DEPLOYED' && accountData.connectionStatus === 'CONNECTED';
+        }
+
+        if (isValidMetaApiId(provisionedId)) {
+          subscriberAccountId = provisionedId;
+        }
+        accountRegion = accountData.region || accountRegion;
+
+        if (provisionResult.pending) {
+          isValidating = true;
+          isConnected = false;
+          statusMessage = 'Account validation is in progress on MetaApi.';
+        } else {
+          isConnected =
+            accountData.state === 'DEPLOYED' &&
+            isLiveConnectionStatus(accountData.connectionStatus);
           isValidating = !isConnected;
         }
       }
@@ -266,13 +396,16 @@ export default async function handler(req, res) {
     // B. CopyFactory 2 Subscriber Configuration (PUT /configuration/subscribers/:id)
     // -----------------------------------------------------------------------
     let copyFactoryWarning = null;
+    let copyFactoryConfigured = false;
 
     if (strategyId && isValidMetaApiId(subscriberAccountId)) {
       try {
         const targetUrl = `${copyFactoryBaseUrl}/configuration/subscribers/${subscriberAccountId}`;
 
         const allowedSymbolsList = tradePreferences?.allowedSymbols
-          ? Object.keys(tradePreferences.allowedSymbols).filter((sym) => tradePreferences.allowedSymbols[sym])
+          ? Object.keys(tradePreferences.allowedSymbols).filter(
+              (sym) => tradePreferences.allowedSymbols[sym]
+            )
           : undefined;
 
         const allowedSidesList =
@@ -299,7 +432,9 @@ export default async function handler(req, res) {
             : {
                 mode: 'balance',
               },
-          maxTradeRisk: riskSettings?.maxOverallLoss ? Number(riskSettings.maxOverallLoss) / 100 : 0.10,
+          maxTradeRisk: riskSettings?.maxOverallLoss
+            ? Number(riskSettings.maxOverallLoss) / 100
+            : 0.10,
           allowedSides: allowedSidesList,
           ...(allowedSymbolsList && allowedSymbolsList.length > 0
             ? { symbolFilter: { included: allowedSymbolsList } }
@@ -320,22 +455,43 @@ export default async function handler(req, res) {
           body: JSON.stringify(subscriberPayload),
         });
 
-        if (!subRes.ok) {
+        if (subRes.ok) {
+          copyFactoryConfigured = true;
+        } else {
           const subErrData = await subRes.json().catch(() => ({}));
-          copyFactoryWarning = subErrData.message || 'CopyFactory subscriber configuration returned an error.';
+          copyFactoryWarning =
+            subErrData.message || 'CopyFactory subscriber configuration returned an error.';
           console.warn('CopyFactory linking warning:', subErrData);
         }
       } catch (subErr) {
-        copyFactoryWarning = subErr?.cause?.code || subErr?.message || 'CopyFactory connection error.';
+        copyFactoryWarning =
+          subErr?.cause?.code || subErr?.message || 'CopyFactory connection error.';
         console.error('CopyFactory subscription execution error:', subErr);
       }
     }
+
+    const metrics = isConnected
+      ? await fetchAccountMetricsFromClientApi({
+          token,
+          accountId: subscriberAccountId,
+          region: accountRegion,
+        })
+      : {
+          balance: 0,
+          equity: 0,
+          margin: 0,
+          freeMargin: 0,
+          totalPnL: 0,
+          tradeHistory: [],
+        };
 
     return res.status(200).json({
       success: true,
       data: {
         accountId: subscriberAccountId,
+        region: accountRegion,
         subscriptionId: strategyId || null,
+        copyFactoryConfigured,
         isValidating,
         isConnected,
         statusMessage,
@@ -343,11 +499,7 @@ export default async function handler(req, res) {
         broker,
         server,
         accountNumber,
-        balance: 0,
-        equity: 0,
-        margin: 0,
-        freeMargin: 0,
-        totalPnL: 0,
+        ...metrics,
       },
     });
   } catch (err) {

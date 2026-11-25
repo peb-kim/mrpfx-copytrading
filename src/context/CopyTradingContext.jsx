@@ -62,7 +62,9 @@ export function CopyTradingProvider({ children }) {
         return {
           ...INITIAL_STATE,
           isOnboarded: hasAccount,
-          isCopying: Boolean(parsed?.isCopying && parsed?.mt5Account?.isConnected && parsed?.hasConfirmedRisk),
+          isCopying: Boolean(
+            parsed?.isCopying && parsed?.mt5Account?.isConnected && parsed?.hasConfirmedRisk
+          ),
           hasConfirmedRisk: Boolean(parsed?.hasConfirmedRisk),
           mt5Account: {
             ...INITIAL_STATE.mt5Account,
@@ -78,7 +80,7 @@ export function CopyTradingProvider({ children }) {
             ...INITIAL_STATE.tradePreferences,
             ...(parsed?.tradePreferences || {}),
           },
-          tradeHistory: [],
+          tradeHistory: Array.isArray(parsed?.tradeHistory) ? parsed.tradeHistory : [],
         };
       }
     } catch (e) {
@@ -95,7 +97,11 @@ export function CopyTradingProvider({ children }) {
     try {
       const hasSession =
         state.isOnboarded &&
-        Boolean(state.mt5Account.isConnected || state.mt5Account.isValidating || state.mt5Account.accountNumber);
+        Boolean(
+          state.mt5Account.isConnected ||
+            state.mt5Account.isValidating ||
+            state.mt5Account.accountNumber
+        );
 
       if (hasSession) {
         sessionStorage.setItem(
@@ -107,6 +113,7 @@ export function CopyTradingProvider({ children }) {
             mt5Account: state.mt5Account,
             riskSettings: state.riskSettings,
             tradePreferences: state.tradePreferences,
+            tradeHistory: state.tradeHistory,
           })
         );
       } else {
@@ -122,6 +129,7 @@ export function CopyTradingProvider({ children }) {
     state.mt5Account,
     state.riskSettings,
     state.tradePreferences,
+    state.tradeHistory,
   ]);
 
   const setToastMessage = (msg) => setState((prev) => ({ ...prev, toastMessage: msg }));
@@ -148,12 +156,16 @@ export function CopyTradingProvider({ children }) {
 
   const updateMT5Account = (details) => {
     const hasAccount = Boolean(
-      details?.isConnected || details?.isValidating || details?.accountNumber || details?.metaAccountId
+      details?.isConnected ||
+        details?.isValidating ||
+        details?.accountNumber ||
+        details?.metaAccountId
     );
     setState((prev) => ({
       ...prev,
       isOnboarded: hasAccount,
       isCopying: details?.isConnected ? prev.isCopying : false,
+      tradeHistory: Array.isArray(details?.tradeHistory) ? details.tradeHistory : prev.tradeHistory,
       mt5Account: {
         ...prev.mt5Account,
         ...details,
@@ -165,7 +177,9 @@ export function CopyTradingProvider({ children }) {
 
   const syncAccountData = useCallback(
     async (isSilent = false) => {
-      const hasIdentifier = Boolean(state.mt5Account.metaAccountId || state.mt5Account.accountNumber);
+      const hasIdentifier = Boolean(
+        state.mt5Account.metaAccountId || state.mt5Account.accountNumber
+      );
       if (!state.isOnboarded || !hasIdentifier) return;
 
       if (state.mt5Account.accountNumber === '8880011') {
@@ -195,6 +209,9 @@ export function CopyTradingProvider({ children }) {
           setState((prev) => ({
             ...prev,
             isCopying: connected ? prev.isCopying : false,
+            tradeHistory: Array.isArray(result.data.tradeHistory)
+              ? result.data.tradeHistory
+              : prev.tradeHistory,
             mt5Account: {
               ...prev.mt5Account,
               metaAccountId: result.data.accountId || prev.mt5Account.metaAccountId,
@@ -212,7 +229,9 @@ export function CopyTradingProvider({ children }) {
           }));
           if (!isSilent) {
             setToastMessage(
-              connected ? 'Account synced successfully.' : 'Account status refreshed (still validating).'
+              connected
+                ? 'Account synced successfully.'
+                : 'Account status refreshed (still validating).'
             );
           }
         }
@@ -229,10 +248,13 @@ export function CopyTradingProvider({ children }) {
     [state.isOnboarded, state.mt5Account.metaAccountId, state.mt5Account.accountNumber]
   );
 
-  // Automatic 10-Second Background Polling Loop (also polls while validating)
   useEffect(() => {
-    const hasIdentifier = Boolean(state.mt5Account?.metaAccountId || state.mt5Account?.accountNumber);
-    if (!state.isOnboarded || !hasIdentifier || state.mt5Account?.accountNumber === '8880011') return;
+    const hasIdentifier = Boolean(
+      state.mt5Account?.metaAccountId || state.mt5Account?.accountNumber
+    );
+    if (!state.isOnboarded || !hasIdentifier || state.mt5Account?.accountNumber === '8880011') {
+      return;
+    }
 
     const intervalId = setInterval(() => {
       syncAccountData(true);
