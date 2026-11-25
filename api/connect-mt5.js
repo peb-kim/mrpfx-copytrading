@@ -68,7 +68,6 @@ async function buildSymbolConfigForSubscriber({
           continue;
         }
 
-        // Match suffixed symbols such as XAUUSDm, XAUUSDc, XAUUSDz, BTCUSDm, etc.
         const suffixedMatch = brokerSymbols.find((sym) => {
           const lowerSym = sym.toLowerCase();
           return (
@@ -337,6 +336,7 @@ export default async function handler(req, res) {
     tradePreferences,
     action,
     metaAccountId,
+    isCopying,
   } = req.body || {};
 
   try {
@@ -347,10 +347,16 @@ export default async function handler(req, res) {
     let statusMessage = null;
     const accountsEndpoint = `${baseUrl}/users/current/accounts`;
 
+    const isSettingsOrToggleAction =
+      action === 'update_risk' ||
+      action === 'update_preferences' ||
+      action === 'start_copying' ||
+      action === 'stop_copying';
+
     // -----------------------------------------------------------------------
     // A. Deduplication & Provisioning Phase (with 202 transaction-id retry)
     // -----------------------------------------------------------------------
-    if (action !== 'update_risk') {
+    if (!isSettingsOrToggleAction) {
       if (subscriberAccountId) {
         try {
           const checkRes = await fetch(`${accountsEndpoint}/${subscriberAccountId}`, {
@@ -419,6 +425,7 @@ export default async function handler(req, res) {
             region: 'london',
             application: 'MetaApi',
             copyFactoryRoles: ['SUBSCRIBER'],
+            copyFactoryResourceSlots: 1,
             magic: 100001,
           },
         });
@@ -439,7 +446,7 @@ export default async function handler(req, res) {
             rawMsg.includes('password')
           ) {
             userFriendlyMessage =
-              'Incorrect login ID or investor password. Please double-check your credentials and try again.';
+              'Incorrect login ID or trading password. Please double-check your credentials and try again.';
           } else if (rawMsg.includes('server') || rawMsg.includes('broker')) {
             userFriendlyMessage =
               'Trading server not found. Please confirm your broker server name (e.g. Exness-MT5Real).';
@@ -475,13 +482,50 @@ export default async function handler(req, res) {
     }
 
     // -----------------------------------------------------------------------
-    // B. CopyFactory 2 Subscriber Configuration (PUT /configuration/subscribers/:id)
+    // B. Stop Copying Action (DELETE /configuration/subscribers/:id)
+    // -----------------------------------------------------------------------
+    if (action === 'stop_copying' && isValidMetaApiId(subscriberAccountId)) {
+      const targetUrl = `${copyFactoryBaseUrl}/configuration/subscribers/${subscriberAccountId}`;
+      const delRes = await fetch(targetUrl, {
+        method: 'DELETE',
+        headers: {
+          'auth-token': token,
+          Accept: 'application/json',
+        },
+      });
+
+      if (!delRes.ok && delRes.status !== 404) {
+        const errData = await delRes.json().catch(() => ({}));
+        return res.status(400).json({
+          message: errData.message || 'Unable to pause copy trading on CopyFactory.',
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          accountId: subscriberAccountId,
+          copyFactoryConfigured: false,
+          isCopying: false,
+        },
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // C. CopyFactory 2 Subscriber Configuration (PUT /configuration/subscribers/:id)
     // -----------------------------------------------------------------------
     let copyFactoryWarning = null;
     let copyFactoryConfigured = false;
     let appliedSymbolMapping = [];
 
-    if (strategyId && isValidMetaApiId(subscriberAccountId)) {
+    const shouldSyncSubscription =
+      strategyId &&
+      isValidMetaApiId(subscriberAccountId) &&
+      (action === 'start_copying' ||
+        !isSettingsOrToggleAction ||
+        isCopying !== false);
+
+    if (shouldSyncSubscription) {
       try {
         const targetUrl = `${copyFactoryBaseUrl}/configuration/subscribers/${subscriberAccountId}`;
 
@@ -553,11 +597,17 @@ export default async function handler(req, res) {
           const subErrData = await subRes.json().catch(() => ({}));
           copyFactoryWarning =
             subErrData.message || 'CopyFactory subscriber configuration returned an error.';
+          if (action === 'start_copying') {
+            return res.status(400).json({ message: copyFactoryWarning });
+          }
           console.warn('CopyFactory linking warning:', subErrData);
         }
       } catch (subErr) {
         copyFactoryWarning =
           subErr?.cause?.code || subErr?.message || 'CopyFactory connection error.';
+        if (action === 'start_copying') {
+          return res.status(400).json({ message: copyFactoryWarning });
+        }
         console.error('CopyFactory subscription execution error:', subErr);
       }
     }

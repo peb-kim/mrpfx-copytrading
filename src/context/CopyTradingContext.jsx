@@ -137,7 +137,7 @@ export function CopyTradingProvider({ children }) {
   const setIsModalOpen = (open) => setState((prev) => ({ ...prev, isModalOpen: open }));
   const setWizardStep = (step) => setState((prev) => ({ ...prev, wizardStep: step }));
 
-  const toggleCopying = () => {
+  const toggleCopying = async () => {
     if (!state.isCopying) {
       if (!state.mt5Account.isConnected) {
         setToastMessage('Account is still validating or disconnected from broker.');
@@ -150,6 +150,35 @@ export function CopyTradingProvider({ children }) {
     }
 
     const nextState = !state.isCopying;
+
+    if (state.mt5Account.accountNumber !== '8880011' && state.mt5Account.metaAccountId) {
+      setState((prev) => ({ ...prev, isSyncing: true }));
+      try {
+        const res = await fetch('/api/connect-mt5', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: nextState ? 'start_copying' : 'stop_copying',
+            accountNumber: state.mt5Account.accountNumber,
+            metaAccountId: state.mt5Account.metaAccountId,
+            riskSettings: state.riskSettings,
+            tradePreferences: state.tradePreferences,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setToastMessage(data.message || 'Unable to update copy trading status.');
+          return;
+        }
+      } catch (err) {
+        console.error('CopyFactory toggle error:', err);
+        setToastMessage('Network error updating copy trading status.');
+        return;
+      } finally {
+        setState((prev) => ({ ...prev, isSyncing: false }));
+      }
+    }
+
     setState((prev) => ({ ...prev, isCopying: nextState }));
     setToastMessage(nextState ? 'Copy trading activated successfully.' : 'Copy trading stopped.');
   };
@@ -295,6 +324,7 @@ export function CopyTradingProvider({ children }) {
             metaAccountId: state.mt5Account.metaAccountId,
             riskSettings: updatedRisk,
             tradePreferences: state.tradePreferences,
+            isCopying: state.isCopying,
           }),
         });
       } catch (e) {
@@ -311,11 +341,36 @@ export function CopyTradingProvider({ children }) {
     setShowConfirmModal(false);
   };
 
-  const updateTradePreferences = (newPrefs) => {
+  const updateTradePreferences = async (newPrefs) => {
+    const mergedPrefs = { ...state.tradePreferences, ...newPrefs };
     setState((prev) => ({
       ...prev,
-      tradePreferences: { ...prev.tradePreferences, ...newPrefs },
+      tradePreferences: mergedPrefs,
     }));
+
+    if (
+      state.mt5Account.isConnected &&
+      state.mt5Account.accountNumber !== '8880011' &&
+      state.mt5Account.metaAccountId
+    ) {
+      try {
+        await fetch('/api/connect-mt5', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update_preferences',
+            accountNumber: state.mt5Account.accountNumber,
+            metaAccountId: state.mt5Account.metaAccountId,
+            riskSettings: state.riskSettings,
+            tradePreferences: mergedPrefs,
+            isCopying: state.isCopying,
+          }),
+        });
+      } catch (e) {
+        console.error('Failed to sync updated trade preferences:', e);
+      }
+    }
+
     setToastMessage('Pairs updated.');
   };
 
