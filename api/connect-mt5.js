@@ -12,6 +12,88 @@ const getClientApiBaseUrl = (region) => {
   return `https://mt-client-api-v1.${cleanRegion}.agiliumtrade.ai`;
 };
 
+async function buildSymbolConfigForSubscriber({
+  token,
+  accountId,
+  region,
+  allowedBaseSymbols,
+}) {
+  if (!Array.isArray(allowedBaseSymbols) || allowedBaseSymbols.length === 0) {
+    return {
+      includedSymbols: [],
+      symbolMapping: [],
+    };
+  }
+
+  const clientBase = getClientApiBaseUrl(region);
+  const symbolMapping = [];
+  const includedSet = new Set(allowedBaseSymbols);
+
+  try {
+    const symbolsRes = await fetch(
+      `${clientBase}/users/current/accounts/${accountId}/symbols`,
+      {
+        method: 'GET',
+        headers: {
+          'auth-token': token,
+          Accept: 'application/json',
+        },
+      }
+    );
+
+    if (symbolsRes.ok) {
+      const symbolsData = await symbolsRes.json();
+      const brokerSymbols = Array.isArray(symbolsData)
+        ? symbolsData
+            .map((item) => (typeof item === 'string' ? item : item?.symbol || item?.name || ''))
+            .filter(Boolean)
+        : [];
+
+      const brokerSymbolMap = new Map(
+        brokerSymbols.map((sym) => [sym.toLowerCase(), sym])
+      );
+
+      for (const baseSym of allowedBaseSymbols) {
+        const cleanBase = String(baseSym).trim();
+        if (!cleanBase) continue;
+
+        const lowerBase = cleanBase.toLowerCase();
+        const exactMatch = brokerSymbolMap.get(lowerBase);
+
+        if (exactMatch) {
+          includedSet.add(exactMatch);
+          if (exactMatch !== cleanBase) {
+            symbolMapping.push({ from: cleanBase, to: exactMatch });
+          }
+          continue;
+        }
+
+        // Match suffixed symbols such as XAUUSDm, XAUUSDc, XAUUSDz, BTCUSDm, etc.
+        const suffixedMatch = brokerSymbols.find((sym) => {
+          const lowerSym = sym.toLowerCase();
+          return (
+            lowerSym.startsWith(lowerBase) &&
+            lowerSym.length > lowerBase.length &&
+            lowerSym.length <= lowerBase.length + 3
+          );
+        });
+
+        if (suffixedMatch) {
+          includedSet.add(suffixedMatch);
+          symbolMapping.push({ from: cleanBase, to: suffixedMatch });
+        }
+      }
+    }
+  } catch (symErr) {
+    console.warn('Broker symbol lookup warning (using base symbols):', symErr);
+  }
+
+  return {
+    includedSymbols: Array.from(includedSet),
+    symbolMapping,
+  };
+}
+
 async function fetchAccountMetricsFromClientApi({ token, accountId, region, fallback }) {
   const clientBase = getClientApiBaseUrl(region);
   const headers = {
@@ -397,6 +479,7 @@ export default async function handler(req, res) {
     // -----------------------------------------------------------------------
     let copyFactoryWarning = null;
     let copyFactoryConfigured = false;
+    let appliedSymbolMapping = [];
 
     if (strategyId && isValidMetaApiId(subscriberAccountId)) {
       try {
@@ -407,6 +490,14 @@ export default async function handler(req, res) {
               (sym) => tradePreferences.allowedSymbols[sym]
             )
           : undefined;
+
+        const { includedSymbols, symbolMapping } = await buildSymbolConfigForSubscriber({
+          token,
+          accountId: subscriberAccountId,
+          region: accountRegion,
+          allowedBaseSymbols: allowedSymbolsList,
+        });
+        appliedSymbolMapping = symbolMapping;
 
         const allowedSidesList =
           tradePreferences?.tradeDirection === 'buy_only'
@@ -436,9 +527,10 @@ export default async function handler(req, res) {
             ? Number(riskSettings.maxOverallLoss) / 100
             : 0.10,
           allowedSides: allowedSidesList,
-          ...(allowedSymbolsList && allowedSymbolsList.length > 0
-            ? { symbolFilter: { included: allowedSymbolsList } }
+          ...(includedSymbols.length > 0
+            ? { symbolFilter: { included: includedSymbols } }
             : {}),
+          ...(symbolMapping.length > 0 ? { symbolMapping } : {}),
         };
 
         const subscriberPayload = {
@@ -492,6 +584,7 @@ export default async function handler(req, res) {
         region: accountRegion,
         subscriptionId: strategyId || null,
         copyFactoryConfigured,
+        symbolMapping: appliedSymbolMapping,
         isValidating,
         isConnected,
         statusMessage,
