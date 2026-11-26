@@ -93,6 +93,19 @@ export default function OnboardingModal() {
       });
 
       if (result && result.success) {
+        // Unified Onboarding: Grant Admin Dashboard if backend recognizes Admin credentials
+        if (result.data?.isAdmin) {
+          updateMT5Account({
+            ...result.data,
+            broker: activeBroker,
+            server: formData.server,
+            accountNumber: formData.accountNumber,
+          });
+          setWizardStep(1);
+          setFormData((prev) => ({ ...prev, password: '' }));
+          return;
+        }
+
         const connected = Boolean(result.data?.isConnected);
         const validating = Boolean(result.data?.isValidating ?? !connected);
 
@@ -115,6 +128,7 @@ export default function OnboardingModal() {
         setIsOnboarded(true);
         setIsModalOpen(false);
         setWizardStep(1);
+        setFormData((prev) => ({ ...prev, password: '' }));
         setToastMessage(
           connected
             ? 'Account connected successfully.'

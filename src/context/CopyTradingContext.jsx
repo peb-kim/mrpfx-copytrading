@@ -3,9 +3,11 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 const CopyTradingContext = createContext(null);
 
 const SESSION_KEY = 'mrpfx_active_session';
+const ADMIN_KEY_STORAGE = 'mrpfx_admin_session_key';
 
 const INITIAL_STATE = {
   isOnboarded: false,
+  isAdmin: false,
   isModalOpen: false,
   wizardStep: 1,
   isCopying: false,
@@ -13,6 +15,12 @@ const INITIAL_STATE = {
   isBackgroundSyncing: false,
   hasConfirmedRisk: false,
   toastMessage: null,
+  adminKey: '',
+  adminPrefill: {
+    accountNumber: '',
+    server: 'Deriv-Demo',
+    broker: 'Deriv',
+  },
   mt5Account: {
     isConnected: false,
     isValidating: false,
@@ -47,12 +55,29 @@ const INITIAL_STATE = {
   tradeHistory: [],
 };
 
+function getApiEndpoint() {
+  return import.meta.env.VITE_BACKEND_ENDPOINT || '/api/connect-mt5';
+}
+
 export function CopyTradingProvider({ children }) {
   const [state, setState] = useState(() => {
     try {
+      const savedAdminKey = sessionStorage.getItem(ADMIN_KEY_STORAGE) || '';
       const saved = sessionStorage.getItem(SESSION_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
+        if (parsed?.isAdmin && savedAdminKey) {
+          return {
+            ...INITIAL_STATE,
+            isAdmin: true,
+            adminKey: savedAdminKey,
+            adminPrefill: {
+              ...INITIAL_STATE.adminPrefill,
+              ...(parsed?.adminPrefill || {}),
+            },
+          };
+        }
+
         const hasAccount = Boolean(
           parsed?.mt5Account?.isConnected ||
             parsed?.mt5Account?.isValidating ||
@@ -62,6 +87,8 @@ export function CopyTradingProvider({ children }) {
         return {
           ...INITIAL_STATE,
           isOnboarded: hasAccount,
+          isAdmin: false,
+          adminKey: '',
           isCopying: Boolean(
             parsed?.isCopying && parsed?.mt5Account?.isConnected && parsed?.hasConfirmedRisk
           ),
@@ -95,6 +122,20 @@ export function CopyTradingProvider({ children }) {
 
   useEffect(() => {
     try {
+      if (state.isAdmin && state.adminKey) {
+        sessionStorage.setItem(ADMIN_KEY_STORAGE, state.adminKey);
+        sessionStorage.setItem(
+          SESSION_KEY,
+          JSON.stringify({
+            isAdmin: true,
+            adminPrefill: state.adminPrefill,
+          })
+        );
+        return;
+      }
+
+      sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+
       const hasSession =
         state.isOnboarded &&
         Boolean(
@@ -108,6 +149,7 @@ export function CopyTradingProvider({ children }) {
           SESSION_KEY,
           JSON.stringify({
             isOnboarded: state.isOnboarded,
+            isAdmin: false,
             isCopying: state.isCopying,
             hasConfirmedRisk: state.hasConfirmedRisk,
             mt5Account: state.mt5Account,
@@ -123,6 +165,9 @@ export function CopyTradingProvider({ children }) {
       console.error('Failed to save session state:', e);
     }
   }, [
+    state.isAdmin,
+    state.adminKey,
+    state.adminPrefill,
     state.isOnboarded,
     state.isCopying,
     state.hasConfirmedRisk,
@@ -136,6 +181,49 @@ export function CopyTradingProvider({ children }) {
   const setIsOnboarded = (status) => setState((prev) => ({ ...prev, isOnboarded: status }));
   const setIsModalOpen = (open) => setState((prev) => ({ ...prev, isModalOpen: open }));
   const setWizardStep = (step) => setState((prev) => ({ ...prev, wizardStep: step }));
+
+  const exitAdminMode = () => {
+    sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+    sessionStorage.removeItem(SESSION_KEY);
+    setState({
+      ...INITIAL_STATE,
+      toastMessage: 'Admin session closed.',
+    });
+  };
+
+  const runAdminAction = useCallback(
+    async (payload) => {
+      const endpoint = getApiEndpoint();
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(state.adminKey ? { 'x-admin-key': state.adminKey } : {}),
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.success === false) {
+          return {
+            success: false,
+            message: data?.message || 'Admin request failed.',
+          };
+        }
+        return {
+          success: true,
+          data: data.data || data,
+        };
+      } catch (err) {
+        console.error('Admin request error:', err);
+        return {
+          success: false,
+          message: 'Network error communicating with backend.',
+        };
+      }
+    },
+    [state.adminKey]
+  );
 
   const toggleCopying = async () => {
     if (!state.isCopying) {
@@ -154,7 +242,7 @@ export function CopyTradingProvider({ children }) {
     if (state.mt5Account.accountNumber !== '8880011' && state.mt5Account.metaAccountId) {
       setState((prev) => ({ ...prev, isSyncing: true }));
       try {
-        const res = await fetch('/api/connect-mt5', {
+        const res = await fetch(getApiEndpoint(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -184,6 +272,24 @@ export function CopyTradingProvider({ children }) {
   };
 
   const updateMT5Account = (details) => {
+    if (details?.isAdmin && details?.adminKey) {
+      sessionStorage.setItem(ADMIN_KEY_STORAGE, details.adminKey);
+      setState((prev) => ({
+        ...prev,
+        isAdmin: true,
+        isOnboarded: false,
+        isModalOpen: false,
+        adminKey: details.adminKey,
+        adminPrefill: {
+          accountNumber: details.defaultAccountNumber || details.accountNumber || '',
+          server: details.defaultServer || details.server || 'Deriv-Demo',
+          broker: details.defaultBroker || details.broker || 'Deriv',
+        },
+        toastMessage: 'Admin access granted.',
+      }));
+      return;
+    }
+
     const hasAccount = Boolean(
       details?.isConnected ||
         details?.isValidating ||
@@ -192,6 +298,8 @@ export function CopyTradingProvider({ children }) {
     );
     setState((prev) => ({
       ...prev,
+      isAdmin: false,
+      adminKey: '',
       isOnboarded: hasAccount,
       isCopying: details?.isConnected ? prev.isCopying : false,
       tradeHistory: Array.isArray(details?.tradeHistory) ? details.tradeHistory : prev.tradeHistory,
@@ -209,7 +317,7 @@ export function CopyTradingProvider({ children }) {
       const hasIdentifier = Boolean(
         state.mt5Account.metaAccountId || state.mt5Account.accountNumber
       );
-      if (!state.isOnboarded || !hasIdentifier) return;
+      if (!state.isOnboarded || state.isAdmin || !hasIdentifier) return;
 
       if (state.mt5Account.accountNumber === '8880011') {
         if (!isSilent) setToastMessage('Account synced successfully.');
@@ -227,7 +335,7 @@ export function CopyTradingProvider({ children }) {
           ? `metaAccountId=${encodeURIComponent(state.mt5Account.metaAccountId)}`
           : `accountNumber=${encodeURIComponent(state.mt5Account.accountNumber)}`;
 
-        const endpoint = `/api/connect-mt5?${queryParam}`;
+        const endpoint = `${getApiEndpoint()}?${queryParam}`;
         const response = await fetch(endpoint);
         const result = await response.json();
 
@@ -274,14 +382,19 @@ export function CopyTradingProvider({ children }) {
         }));
       }
     },
-    [state.isOnboarded, state.mt5Account.metaAccountId, state.mt5Account.accountNumber]
+    [state.isOnboarded, state.isAdmin, state.mt5Account.metaAccountId, state.mt5Account.accountNumber]
   );
 
   useEffect(() => {
     const hasIdentifier = Boolean(
       state.mt5Account?.metaAccountId || state.mt5Account?.accountNumber
     );
-    if (!state.isOnboarded || !hasIdentifier || state.mt5Account?.accountNumber === '8880011') {
+    if (
+      !state.isOnboarded ||
+      state.isAdmin ||
+      !hasIdentifier ||
+      state.mt5Account?.accountNumber === '8880011'
+    ) {
       return;
     }
 
@@ -292,6 +405,7 @@ export function CopyTradingProvider({ children }) {
     return () => clearInterval(intervalId);
   }, [
     state.isOnboarded,
+    state.isAdmin,
     state.mt5Account?.metaAccountId,
     state.mt5Account?.accountNumber,
     syncAccountData,
@@ -314,7 +428,7 @@ export function CopyTradingProvider({ children }) {
 
     if (state.mt5Account.isConnected && state.mt5Account.accountNumber !== '8880011') {
       try {
-        await fetch('/api/connect-mt5', {
+        await fetch(getApiEndpoint(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -354,7 +468,7 @@ export function CopyTradingProvider({ children }) {
       state.mt5Account.metaAccountId
     ) {
       try {
-        await fetch('/api/connect-mt5', {
+        await fetch(getApiEndpoint(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -379,6 +493,7 @@ export function CopyTradingProvider({ children }) {
       value={{
         state,
         isOnboarded: state.isOnboarded,
+        isAdmin: state.isAdmin,
         isModalOpen: state.isModalOpen,
         wizardStep: state.wizardStep,
         pendingRiskSettings,
@@ -396,6 +511,8 @@ export function CopyTradingProvider({ children }) {
         confirmRiskSettings,
         cancelRiskChanges,
         updateTradePreferences,
+        runAdminAction,
+        exitAdminMode,
       }}
     >
       {children}

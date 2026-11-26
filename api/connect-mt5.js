@@ -12,6 +12,62 @@ const getClientApiBaseUrl = (region) => {
   return `https://mt-client-api-v1.${cleanRegion}.agiliumtrade.ai`;
 };
 
+const isAdminOnboardingMatch = (accountNumber, password) => {
+  const configuredLogin = process.env.ADMIN_LOGIN;
+  const configuredKey = process.env.ADMIN_ACCESS_KEY;
+  if (!configuredLogin || !configuredKey) return false;
+  return (
+    String(accountNumber || '').trim() === String(configuredLogin).trim() &&
+    String(password || '') === String(configuredKey)
+  );
+};
+
+const isAdminAuthorized = (req) => {
+  const configuredKey = process.env.ADMIN_ACCESS_KEY;
+  if (!configuredKey) return false;
+  const providedKey =
+    req.headers['x-admin-key'] || req.body?.adminKey || req.query?.adminKey;
+  return Boolean(providedKey && String(providedKey) === String(configuredKey));
+};
+
+async function ensureCopyFactoryAndDeploy({ baseUrl, token, accountId }) {
+  try {
+    await fetch(`${baseUrl}/users/current/accounts/${accountId}/enable-copy-factory-api`, {
+      method: 'POST',
+      headers: { 'auth-token': token, Accept: 'application/json' },
+    });
+  } catch (err) {
+    console.warn('enable-copy-factory-api warning:', err);
+  }
+
+  try {
+    const checkRes = await fetch(`${baseUrl}/users/current/accounts/${accountId}`, {
+      method: 'GET',
+      headers: { 'auth-token': token, Accept: 'application/json' },
+    });
+    if (checkRes.ok) {
+      const acc = await checkRes.json();
+      if (acc.state !== 'DEPLOYED') {
+        await fetch(`${baseUrl}/users/current/accounts/${accountId}/deploy`, {
+          method: 'POST',
+          headers: { 'auth-token': token, Accept: 'application/json' },
+        });
+      }
+      const refreshedRes = await fetch(`${baseUrl}/users/current/accounts/${accountId}`, {
+        method: 'GET',
+        headers: { 'auth-token': token, Accept: 'application/json' },
+      });
+      if (refreshedRes.ok) {
+        return await refreshedRes.json();
+      }
+      return acc;
+    }
+  } catch (err) {
+    console.warn('deploy check warning:', err);
+  }
+  return null;
+}
+
 async function buildSymbolConfigForSubscriber({
   token,
   accountId,
@@ -210,7 +266,7 @@ async function provisionAccountWithRetry({
 
 export default async function handler(req, res) {
   const token = process.env.META_API_TOKEN;
-  const strategyId = process.env.META_API_STRATEGY_ID;
+  const strategyId = process.env.META_API_STRATEGY_ID || 'Omre';
   const baseUrl = (
     process.env.META_API_URL || 'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai'
   ).replace(/\/$/, '');
@@ -321,7 +377,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================================
-  // 2. POST ROUTE: Account Connection & CopyFactory 2 Synchronization
+  // 2. POST ROUTE: Admin Actions, Onboarding Detection & CopyFactory 2 Sync
   // =========================================================================
   if (req.method !== 'POST') {
     return res.status(405).json({ message: 'Method not allowed.' });
@@ -339,23 +395,252 @@ export default async function handler(req, res) {
     isCopying,
   } = req.body || {};
 
-  try {
-    let subscriberAccountId = isValidMetaApiId(metaAccountId) ? metaAccountId.trim() : null;
-    let accountRegion = 'london';
-    let isValidating = false;
-    let isConnected = false;
-    let statusMessage = null;
-    const accountsEndpoint = `${baseUrl}/users/current/accounts`;
+  const accountsEndpoint = `${baseUrl}/users/current/accounts`;
 
+  try {
+    // -----------------------------------------------------------------------
+    // 2A. Protected Admin Actions (requires x-admin-key === ADMIN_ACCESS_KEY)
+    // -----------------------------------------------------------------------
+    const adminActions = [
+      'admin_overview',
+      'setup_master',
+      'delete_account',
+      'delete_strategy',
+      'delete_subscriber',
+    ];
+
+    if (action && adminActions.includes(action)) {
+      if (!isAdminAuthorized(req)) {
+        return res.status(401).json({ message: 'Unauthorized admin request.' });
+      }
+
+      if (action === 'admin_overview') {
+        const [accountsRes, strategiesRes] = await Promise.all([
+          fetch(accountsEndpoint, {
+            method: 'GET',
+            headers: { 'auth-token': token, Accept: 'application/json' },
+          }),
+          fetch(`${copyFactoryBaseUrl}/configuration/strategies`, {
+            method: 'GET',
+            headers: { 'auth-token': token, Accept: 'application/json' },
+          }),
+        ]);
+
+        const accounts = accountsRes.ok ? await accountsRes.json().catch(() => []) : [];
+        const strategies = strategiesRes.ok ? await strategiesRes.json().catch(() => []) : [];
+
+        return res.status(200).json({
+          success: true,
+          data: {
+            accounts: Array.isArray(accounts) ? accounts : [],
+            strategies: Array.isArray(strategies) ? strategies : [],
+          },
+        });
+      }
+
+      if (action === 'setup_master') {
+        const targetStrategyId = String(req.body.strategyId || strategyId).trim();
+        const targetStrategyName = String(req.body.strategyName || 'MR P FX Master Strategy').trim();
+        const cleanLogin = String(accountNumber || '').trim();
+        const cleanServer = String(server || '').trim();
+
+        if (!cleanLogin || !password || !cleanServer || !targetStrategyId) {
+          return res.status(400).json({
+            message: 'Master login, trading password, broker server, and strategy ID are required.',
+          });
+        }
+
+        let masterAccountId = null;
+
+        const existingRes = await fetch(accountsEndpoint, {
+          method: 'GET',
+          headers: { 'auth-token': token, Accept: 'application/json' },
+        });
+        if (existingRes.ok) {
+          const existingAccounts = await existingRes.json().catch(() => []);
+          if (Array.isArray(existingAccounts)) {
+            const match = existingAccounts.find(
+              (acc) =>
+                String(acc.login || '').trim() === cleanLogin &&
+                String(acc.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
+            );
+            masterAccountId = match?.id || match?._id || null;
+          }
+        }
+
+        if (!masterAccountId) {
+          const provisionResult = await provisionAccountWithRetry({
+            accountsEndpoint,
+            token,
+            payload: {
+              name: `MR P FX Master - ${cleanLogin}`,
+              type: 'cloud-g2',
+              login: cleanLogin,
+              password: String(password),
+              server: cleanServer,
+              platform: 'mt5',
+              region: 'london',
+              application: 'MetaApi',
+              copyFactoryRoles: ['PROVIDER'],
+              copyFactoryResourceSlots: 1,
+              magic: 0,
+            },
+          });
+
+          if (!provisionResult.ok) {
+            return res.status(400).json({
+              message:
+                provisionResult.data?.message || 'Failed to provision Master MT5 account.',
+            });
+          }
+
+          masterAccountId = provisionResult.data?.id || provisionResult.data?._id;
+        }
+
+        if (!isValidMetaApiId(masterAccountId)) {
+          return res.status(400).json({
+            message: 'Master account provisioning is still initializing. Try again in a few seconds.',
+          });
+        }
+
+        const refreshedAcc = await ensureCopyFactoryAndDeploy({
+          baseUrl,
+          token,
+          accountId: masterAccountId,
+        });
+
+        const strategyRes = await fetch(
+          `${copyFactoryBaseUrl}/configuration/strategies/${encodeURIComponent(targetStrategyId)}`,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              'auth-token': token,
+            },
+            body: JSON.stringify({
+              name: targetStrategyName,
+              description: 'MR P FX Primary Copy Trading Strategy',
+              accountId: masterAccountId,
+              copyStopLoss: true,
+              copyTakeProfit: true,
+              reverse: false,
+              skipPendingOrders: true,
+              tradeSizeScaling: {
+                mode: 'balance',
+                forceTinyTrades: true,
+              },
+            }),
+          }
+        );
+
+        if (!strategyRes.ok) {
+          const errData = await strategyRes.json().catch(() => ({}));
+          return res.status(400).json({
+            message: errData.message || 'Master deployed, but failed to configure CopyFactory strategy.',
+          });
+        }
+
+        return res.status(200).json({
+          success: true,
+          data: {
+            masterAccountId,
+            strategyId: targetStrategyId,
+            state: refreshedAcc?.state || 'DEPLOYED',
+            connectionStatus: refreshedAcc?.connectionStatus || 'DEPLOYING',
+          },
+        });
+      }
+
+      if (action === 'delete_account') {
+        const targetId = req.body.accountId;
+        if (!isValidMetaApiId(targetId)) {
+          return res.status(400).json({ message: 'Valid accountId is required.' });
+        }
+        await fetch(`${accountsEndpoint}/${targetId}/undeploy`, {
+          method: 'POST',
+          headers: { 'auth-token': token },
+        }).catch(() => {});
+        const delRes = await fetch(`${accountsEndpoint}/${targetId}`, {
+          method: 'DELETE',
+          headers: { 'auth-token': token },
+        });
+        if (!delRes.ok && delRes.status !== 404) {
+          const errData = await delRes.json().catch(() => ({}));
+          return res.status(400).json({ message: errData.message || 'Failed to delete account.' });
+        }
+        return res.status(200).json({ success: true, data: { deletedAccountId: targetId } });
+      }
+
+      if (action === 'delete_strategy') {
+        const targetStrategyId = String(req.body.strategyId || '').trim();
+        if (!targetStrategyId) {
+          return res.status(400).json({ message: 'strategyId is required.' });
+        }
+        const delRes = await fetch(
+          `${copyFactoryBaseUrl}/configuration/strategies/${encodeURIComponent(targetStrategyId)}`,
+          {
+            method: 'DELETE',
+            headers: { 'auth-token': token },
+          }
+        );
+        if (!delRes.ok && delRes.status !== 404) {
+          const errData = await delRes.json().catch(() => ({}));
+          return res.status(400).json({ message: errData.message || 'Failed to delete strategy.' });
+        }
+        return res.status(200).json({ success: true, data: { deletedStrategyId: targetStrategyId } });
+      }
+
+      if (action === 'delete_subscriber') {
+        const targetId = req.body.subscriberAccountId;
+        if (!isValidMetaApiId(targetId)) {
+          return res.status(400).json({ message: 'Valid subscriberAccountId is required.' });
+        }
+        const delRes = await fetch(
+          `${copyFactoryBaseUrl}/configuration/subscribers/${targetId}`,
+          {
+            method: 'DELETE',
+            headers: { 'auth-token': token },
+          }
+        );
+        if (!delRes.ok && delRes.status !== 404) {
+          const errData = await delRes.json().catch(() => ({}));
+          return res.status(400).json({ message: errData.message || 'Failed to delete subscriber config.' });
+        }
+        return res.status(200).json({ success: true, data: { deletedSubscriberId: targetId } });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2B. Unified Onboarding Check: Grant Admin if Credentials Match Admin Env
+    // -----------------------------------------------------------------------
     const isSettingsOrToggleAction =
       action === 'update_risk' ||
       action === 'update_preferences' ||
       action === 'start_copying' ||
       action === 'stop_copying';
 
+    if (!isSettingsOrToggleAction && isAdminOnboardingMatch(accountNumber, password)) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          isAdmin: true,
+          adminKey: String(password),
+          defaultAccountNumber: String(accountNumber).trim(),
+          defaultServer: String(server || 'Deriv-Demo').trim(),
+          defaultBroker: broker || 'Deriv',
+        },
+      });
+    }
+
     // -----------------------------------------------------------------------
-    // A. Deduplication & Provisioning Phase (with 202 transaction-id retry)
+    // 2C. Subscriber Deduplication & Provisioning Phase
     // -----------------------------------------------------------------------
+    let subscriberAccountId = isValidMetaApiId(metaAccountId) ? metaAccountId.trim() : null;
+    let accountRegion = 'london';
+    let isValidating = false;
+    let isConnected = false;
+    let statusMessage = null;
+
     if (!isSettingsOrToggleAction) {
       if (subscriberAccountId) {
         try {
@@ -432,7 +717,6 @@ export default async function handler(req, res) {
 
         const accountData = provisionResult.data || {};
         const provisionedId = accountData.id || accountData._id;
-        console.log('MetaApi Provisioning Result:', provisionResult.status, accountData);
 
         if (!provisionResult.ok) {
           const rawMsg = (accountData.message || '').toLowerCase();
@@ -467,22 +751,25 @@ export default async function handler(req, res) {
           subscriberAccountId = provisionedId;
         }
         accountRegion = accountData.region || accountRegion;
+      }
 
-        if (provisionResult.pending) {
-          isValidating = true;
-          isConnected = false;
-          statusMessage = 'Account validation is in progress on MetaApi.';
-        } else {
+      if (isValidMetaApiId(subscriberAccountId)) {
+        const refreshed = await ensureCopyFactoryAndDeploy({
+          baseUrl,
+          token,
+          accountId: subscriberAccountId,
+        });
+        if (refreshed) {
+          accountRegion = refreshed.region || accountRegion;
           isConnected =
-            accountData.state === 'DEPLOYED' &&
-            isLiveConnectionStatus(accountData.connectionStatus);
+            refreshed.state === 'DEPLOYED' && isLiveConnectionStatus(refreshed.connectionStatus);
           isValidating = !isConnected;
         }
       }
     }
 
     // -----------------------------------------------------------------------
-    // B. Stop Copying Action (DELETE /configuration/subscribers/:id)
+    // 2D. Stop Copying Action (DELETE /configuration/subscribers/:id)
     // -----------------------------------------------------------------------
     if (action === 'stop_copying' && isValidMetaApiId(subscriberAccountId)) {
       const targetUrl = `${copyFactoryBaseUrl}/configuration/subscribers/${subscriberAccountId}`;
@@ -512,7 +799,7 @@ export default async function handler(req, res) {
     }
 
     // -----------------------------------------------------------------------
-    // C. CopyFactory 2 Subscriber Configuration (PUT /configuration/subscribers/:id)
+    // 2E. CopyFactory 2 Subscriber Configuration (PUT /configuration/subscribers/:id)
     // -----------------------------------------------------------------------
     let copyFactoryWarning = null;
     let copyFactoryConfigured = false;
@@ -527,6 +814,14 @@ export default async function handler(req, res) {
 
     if (shouldSyncSubscription) {
       try {
+        if (action === 'start_copying') {
+          await ensureCopyFactoryAndDeploy({
+            baseUrl,
+            token,
+            accountId: subscriberAccountId,
+          });
+        }
+
         const targetUrl = `${copyFactoryBaseUrl}/configuration/subscribers/${subscriberAccountId}`;
 
         const allowedSymbolsList = tradePreferences?.allowedSymbols
@@ -562,10 +857,12 @@ export default async function handler(req, res) {
           tradeSizeScaling: isFixedLot
             ? {
                 mode: 'fixedVolume',
-                fixedVolume: Number(riskSettings.fixedLotSize || 0.10),
+                fixedVolume: Number(riskSettings.fixedLotSize || 0.01),
+                forceTinyTrades: true,
               }
             : {
                 mode: 'balance',
+                forceTinyTrades: true,
               },
           maxTradeRisk: riskSettings?.maxOverallLoss
             ? Number(riskSettings.maxOverallLoss) / 100
@@ -600,7 +897,6 @@ export default async function handler(req, res) {
           if (action === 'start_copying') {
             return res.status(400).json({ message: copyFactoryWarning });
           }
-          console.warn('CopyFactory linking warning:', subErrData);
         }
       } catch (subErr) {
         copyFactoryWarning =
@@ -608,7 +904,6 @@ export default async function handler(req, res) {
         if (action === 'start_copying') {
           return res.status(400).json({ message: copyFactoryWarning });
         }
-        console.error('CopyFactory subscription execution error:', subErr);
       }
     }
 
@@ -630,6 +925,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       success: true,
       data: {
+        isAdmin: false,
         accountId: subscriberAccountId,
         region: accountRegion,
         subscriptionId: strategyId || null,
