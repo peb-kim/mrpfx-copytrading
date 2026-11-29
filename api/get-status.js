@@ -11,7 +11,9 @@ export default async function handler(req, res) {
 
     const { data: master, error: masterError } = await supabase
       .from("master_account")
-      .select("id, login, server, status, last_error, last_heartbeat, updated_at")
+      .select(
+        "id, label, login, server, status, balance, equity, margin, free_margin, total_pnl, last_error, last_heartbeat, updated_at"
+      )
       .limit(1)
       .maybeSingle();
 
@@ -37,9 +39,11 @@ export default async function handler(req, res) {
 
     const { data: events, error: eventsError } = await supabase
       .from("trade_events")
-      .select("id, subscriber_id, master_ticket, symbol, mapped_symbol, side, volume, action, detail, created_at")
+      .select(
+        "id, subscriber_id, account_role, master_ticket, symbol, mapped_symbol, side, volume, open_price, close_price, profit, action, detail, created_at"
+      )
       .order("created_at", { ascending: false })
-      .limit(50);
+      .limit(200);
 
     if (eventsError) {
       return res.status(500).json({ error: eventsError.message });
