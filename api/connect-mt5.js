@@ -1,5 +1,29 @@
-import { encryptSecret } from "./_lib/crypto.js";
-import { getSupabaseAdmin } from "./_lib/supabaseAdmin.js";
+import crypto from "crypto";
+import { createClient } from "@supabase/supabase-js";
+
+function encryptSecret(plainText) {
+  const secret = process.env.ENCRYPTION_SECRET;
+  if (!secret || String(secret).length < 16) {
+    throw new Error("Missing ENCRYPTION_SECRET environment variable (16+ chars required).");
+  }
+  const key = crypto.createHash("sha256").update(String(secret)).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(plainText), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+}
+
+function getSupabaseAdmin() {
+  const url = process.env.SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceKey) {
+    throw new Error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variables.");
+  }
+  return createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
 
 function getAdminConfig() {
   const login = String(process.env.ADMIN_LOGIN || process.env.ADMIN_LOGIN_ID || "5565").trim();
@@ -30,7 +54,7 @@ export default async function handler(req, res) {
     const body = req.body || {};
     const { action } = body;
 
-    // 1. Unified Admin Login Check (runs before touching Supabase)
+    // 1. Unified Admin Login Check
     const { login: expectedLogin, password: expectedPassword, sessionKey } = getAdminConfig();
     const submittedLogin = String(body.accountNumber || body.login || "").trim();
     const submittedPassword = String(body.password || "").trim();
@@ -50,7 +74,7 @@ export default async function handler(req, res) {
 
     const supabase = getSupabaseAdmin();
 
-    // 2. Admin Overview: Master details, Master trade history, Connected accounts
+    // 2. Admin Overview
     if (action === "admin_overview") {
       if (!isAdminAuthorized(req)) {
         return res.status(401).json({ success: false, message: "Unauthorized admin request." });
