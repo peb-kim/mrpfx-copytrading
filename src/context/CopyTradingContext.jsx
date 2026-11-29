@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { pollMT5Metrics, updateSubscriberSettings } from '../services/metaapi';
 
 const CopyTradingContext = createContext(null);
 
@@ -28,18 +29,18 @@ const INITIAL_STATE = {
     broker: '',
     server: '',
     accountNumber: '',
-    balance: 0.00,
-    equity: 0.00,
-    margin: 0.00,
-    freeMargin: 0.00,
-    totalPnL: 0.00,
+    balance: 0.0,
+    equity: 0.0,
+    margin: 0.0,
+    freeMargin: 0.0,
+    totalPnL: 0.0,
     metaAccountId: null,
     subscriptionId: null,
   },
   riskSettings: {
     mode: 'equity_percent', // 'equity_percent' | 'fixed_lot'
     riskPerTrade: 1.5,
-    fixedLotSize: 0.10,
+    fixedLotSize: 0.1,
     maxDailyLoss: 5.0,
     maxOverallLoss: 10.0,
   },
@@ -55,8 +56,27 @@ const INITIAL_STATE = {
   tradeHistory: [],
 };
 
-function getApiEndpoint() {
-  return import.meta.env.VITE_BACKEND_ENDPOINT || '/api/connect-mt5';
+function buildSyncPayload(accountId, { isCopying, riskSettings, tradePreferences }) {
+  const riskMode = riskSettings?.mode || 'equity_percent';
+  const riskValue =
+    riskMode === 'fixed_lot'
+      ? Number(riskSettings?.fixedLotSize || 0.1)
+      : Number(riskSettings?.riskPerTrade || 1.5);
+
+  return {
+    id: accountId,
+    isCopying: Boolean(isCopying),
+    riskMode,
+    riskValue,
+    riskSettings,
+    tradePreferences,
+    symbolMap: {
+      allowedSymbols: tradePreferences?.allowedSymbols || {},
+      tradeDirection: tradePreferences?.tradeDirection || 'both',
+      maxDailyLoss: Number(riskSettings?.maxDailyLoss || 5.0),
+      maxOverallLoss: Number(riskSettings?.maxOverallLoss || 10.0),
+    },
+  };
 }
 
 export function CopyTradingProvider({ children }) {
@@ -193,9 +213,8 @@ export function CopyTradingProvider({ children }) {
 
   const runAdminAction = useCallback(
     async (payload) => {
-      const endpoint = getApiEndpoint();
       try {
-        const res = await fetch(endpoint, {
+        const res = await fetch('/api/connect-mt5', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -207,7 +226,7 @@ export function CopyTradingProvider({ children }) {
         if (!res.ok || data?.success === false) {
           return {
             success: false,
-            message: data?.message || 'Admin request failed.',
+            message: data?.error || data?.message || 'Admin request failed.',
           };
         }
         return {
@@ -242,26 +261,17 @@ export function CopyTradingProvider({ children }) {
     if (state.mt5Account.accountNumber !== '8880011' && state.mt5Account.metaAccountId) {
       setState((prev) => ({ ...prev, isSyncing: true }));
       try {
-        const res = await fetch(getApiEndpoint(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: nextState ? 'start_copying' : 'stop_copying',
-            accountNumber: state.mt5Account.accountNumber,
-            metaAccountId: state.mt5Account.metaAccountId,
+        const result = await updateSubscriberSettings(
+          buildSyncPayload(state.mt5Account.metaAccountId, {
+            isCopying: nextState,
             riskSettings: state.riskSettings,
             tradePreferences: state.tradePreferences,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          setToastMessage(data.message || 'Unable to update copy trading status.');
+          })
+        );
+        if (!result.success) {
+          setToastMessage(result.message || 'Unable to update copy trading status.');
           return;
         }
-      } catch (err) {
-        console.error('CopyFactory toggle error:', err);
-        setToastMessage('Network error updating copy trading status.');
-        return;
       } finally {
         setState((prev) => ({ ...prev, isSyncing: false }));
       }
@@ -331,15 +341,12 @@ export function CopyTradingProvider({ children }) {
       }
 
       try {
-        const queryParam = state.mt5Account.metaAccountId
-          ? `metaAccountId=${encodeURIComponent(state.mt5Account.metaAccountId)}`
-          : `accountNumber=${encodeURIComponent(state.mt5Account.accountNumber)}`;
+        const result = await pollMT5Metrics({
+          metaAccountId: state.mt5Account.metaAccountId,
+          accountNumber: state.mt5Account.accountNumber,
+        });
 
-        const endpoint = `${getApiEndpoint()}?${queryParam}`;
-        const response = await fetch(endpoint);
-        const result = await response.json();
-
-        if (response.ok && result.success && result.data) {
+        if (result.success && result.data) {
           const connected = Boolean(result.data.isConnected);
           const validating = Boolean(result.data.isValidating);
 
@@ -356,7 +363,7 @@ export function CopyTradingProvider({ children }) {
               isValidating: validating,
               statusMessage: connected
                 ? null
-                : result.data.connectionStatus || 'Validating / Deploying on MetaApi',
+                : result.data.connectionStatus || 'Connecting to MT5 terminal',
               balance: result.data.balance ?? prev.mt5Account.balance,
               equity: result.data.equity ?? prev.mt5Account.equity,
               margin: result.data.margin ?? prev.mt5Account.margin,
@@ -368,7 +375,7 @@ export function CopyTradingProvider({ children }) {
             setToastMessage(
               connected
                 ? 'Account synced successfully.'
-                : 'Account status refreshed (still validating).'
+                : 'Account status refreshed (still connecting).'
             );
           }
         }
@@ -400,7 +407,7 @@ export function CopyTradingProvider({ children }) {
 
     const intervalId = setInterval(() => {
       syncAccountData(true);
-    }, 10000);
+    }, 5000);
 
     return () => clearInterval(intervalId);
   }, [
@@ -426,24 +433,14 @@ export function CopyTradingProvider({ children }) {
     setIsRiskDirty(false);
     setShowConfirmModal(false);
 
-    if (state.mt5Account.isConnected && state.mt5Account.accountNumber !== '8880011') {
-      try {
-        await fetch(getApiEndpoint(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'update_risk',
-            accountNumber: state.mt5Account.accountNumber,
-            subscriberSubscriptionId: state.mt5Account.subscriptionId,
-            metaAccountId: state.mt5Account.metaAccountId,
-            riskSettings: updatedRisk,
-            tradePreferences: state.tradePreferences,
-            isCopying: state.isCopying,
-          }),
-        });
-      } catch (e) {
-        console.error('Failed to sync updated risk settings:', e);
-      }
+    if (state.mt5Account.accountNumber !== '8880011' && state.mt5Account.metaAccountId) {
+      await updateSubscriberSettings(
+        buildSyncPayload(state.mt5Account.metaAccountId, {
+          isCopying: state.isCopying,
+          riskSettings: updatedRisk,
+          tradePreferences: state.tradePreferences,
+        })
+      );
     }
 
     setToastMessage('Risk settings saved and confirmed.');
@@ -462,27 +459,14 @@ export function CopyTradingProvider({ children }) {
       tradePreferences: mergedPrefs,
     }));
 
-    if (
-      state.mt5Account.isConnected &&
-      state.mt5Account.accountNumber !== '8880011' &&
-      state.mt5Account.metaAccountId
-    ) {
-      try {
-        await fetch(getApiEndpoint(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'update_preferences',
-            accountNumber: state.mt5Account.accountNumber,
-            metaAccountId: state.mt5Account.metaAccountId,
-            riskSettings: state.riskSettings,
-            tradePreferences: mergedPrefs,
-            isCopying: state.isCopying,
-          }),
-        });
-      } catch (e) {
-        console.error('Failed to sync updated trade preferences:', e);
-      }
+    if (state.mt5Account.accountNumber !== '8880011' && state.mt5Account.metaAccountId) {
+      await updateSubscriberSettings(
+        buildSyncPayload(state.mt5Account.metaAccountId, {
+          isCopying: state.isCopying,
+          riskSettings: state.riskSettings,
+          tradePreferences: mergedPrefs,
+        })
+      );
     }
 
     setToastMessage('Pairs updated.');

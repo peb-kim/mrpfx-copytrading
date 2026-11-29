@@ -90,10 +90,10 @@ export default function OnboardingModal() {
         metaAccountId: state.mt5Account?.metaAccountId || null,
         riskSettings: state.riskSettings,
         tradePreferences: state.tradePreferences,
+        isCopying: false,
       });
 
       if (result && result.success) {
-        // Unified Onboarding: Grant Admin Dashboard if backend recognizes Admin credentials
         if (result.data?.isAdmin) {
           updateMT5Account({
             ...result.data,
@@ -106,24 +106,24 @@ export default function OnboardingModal() {
           return;
         }
 
-        const connected = Boolean(result.data?.isConnected);
-        const validating = Boolean(result.data?.isValidating ?? !connected);
+        const acc = result.data?.account || result.data || {};
+        const connected = Boolean(acc.isConnected || acc.status === 'CONNECTED');
+        const validating = Boolean(acc.isValidating ?? (!connected && acc.status === 'CONNECTING'));
 
         updateMT5Account({
-          broker: result.data?.broker || activeBroker,
-          server: result.data?.server || formData.server,
-          accountNumber: result.data?.accountNumber || formData.accountNumber,
-          metaAccountId: result.data?.accountId || result.data?.id || null,
-          balance: result.data?.balance ?? 0,
-          equity: result.data?.equity ?? 0,
-          margin: result.data?.margin ?? 0,
-          freeMargin: result.data?.freeMargin ?? 0,
-          totalPnL: result.data?.totalPnL ?? 0,
+          broker: acc.broker || activeBroker,
+          server: acc.server || formData.server,
+          accountNumber: acc.login || acc.accountNumber || formData.accountNumber,
+          metaAccountId: acc.id || acc.accountId || null,
+          balance: Number(acc.balance ?? 0),
+          equity: Number(acc.equity ?? 0),
+          margin: Number(acc.margin ?? 0),
+          freeMargin: Number(acc.freeMargin ?? acc.equity ?? 0),
+          totalPnL: Number(acc.totalPnL ?? 0),
           isConnected: connected,
           isValidating: validating,
           statusMessage:
-            result.data?.statusMessage ||
-            (!connected ? 'Validating / Deploying on MetaApi' : null),
+            acc.statusMessage || (!connected ? 'Connecting to MT5 terminal on VPS' : null),
         });
         setIsOnboarded(true);
         setIsModalOpen(false);
@@ -132,14 +132,14 @@ export default function OnboardingModal() {
         setToastMessage(
           connected
             ? 'Account connected successfully.'
-            : 'Account submitted — validating connection in background.'
+            : 'Account submitted — connecting terminal in background.'
         );
       } else {
         setErrorMessage(
           result?.message || 'Connection failed. Please check your login details or server name.'
         );
       }
-    } catch (err) {
+    } catch {
       setErrorMessage(
         'Unable to establish connection. Please verify your password and account details.'
       );

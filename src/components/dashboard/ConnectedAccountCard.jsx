@@ -16,14 +16,17 @@ export default function ConnectedAccountCard() {
     setIsDeleting(true);
 
     try {
-      await fetch('/api/delete-mt5', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          accountNumber: mt5Account.accountNumber,
-          accountId: mt5Account.metaAccountId,
-        }),
-      });
+      if (mt5Account?.metaAccountId && mt5Account.accountNumber !== '8880011') {
+        await fetch('/api/delete-mt5', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: mt5Account.metaAccountId,
+            role: 'subscriber',
+            accountNumber: mt5Account.accountNumber,
+          }),
+        });
+      }
     } catch (err) {
       console.error('Disconnect request error:', err);
     } finally {

@@ -1,0 +1,56 @@
+import { getSupabaseAdmin } from "./_lib/supabaseAdmin.js";
+
+export default async function handler(req, res) {
+  if (req.method !== "GET") {
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  try {
+    const supabase = getSupabaseAdmin();
+    const userId = req.query?.userId;
+
+    const { data: master, error: masterError } = await supabase
+      .from("master_account")
+      .select("id, login, server, status, last_error, last_heartbeat, updated_at")
+      .limit(1)
+      .maybeSingle();
+
+    if (masterError) {
+      return res.status(500).json({ error: masterError.message });
+    }
+
+    let subQuery = supabase
+      .from("subscriber_accounts")
+      .select(
+        "id, user_id, label, login, server, is_copying, risk_mode, risk_value, symbol_map, terminal_slot, status, balance, equity, last_error, last_heartbeat, updated_at"
+      )
+      .order("created_at", { ascending: false });
+
+    if (userId) {
+      subQuery = subQuery.eq("user_id", userId);
+    }
+
+    const { data: subscribers, error: subError } = await subQuery;
+    if (subError) {
+      return res.status(500).json({ error: subError.message });
+    }
+
+    const { data: events, error: eventsError } = await supabase
+      .from("trade_events")
+      .select("id, subscriber_id, master_ticket, symbol, mapped_symbol, side, volume, action, detail, created_at")
+      .order("created_at", { ascending: false })
+      .limit(50);
+
+    if (eventsError) {
+      return res.status(500).json({ error: eventsError.message });
+    }
+
+    return res.status(200).json({
+      master: master || null,
+      subscribers: subscribers || [],
+      events: events || [],
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
