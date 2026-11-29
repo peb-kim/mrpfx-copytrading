@@ -7,13 +7,15 @@ export default async function handler(req, res) {
 
   try {
     const supabase = getSupabaseAdmin();
-    const userId = req.query?.userId;
+    const accountId = req.query?.accountId || req.query?.metaAccountId;
+    const accountNumber = req.query?.accountNumber;
 
     const { data: master, error: masterError } = await supabase
       .from("master_account")
       .select(
         "id, label, login, server, status, balance, equity, margin, free_margin, total_pnl, last_error, last_heartbeat, updated_at"
       )
+      .order("updated_at", { ascending: false })
       .limit(1)
       .maybeSingle();
 
@@ -28,8 +30,10 @@ export default async function handler(req, res) {
       )
       .order("created_at", { ascending: false });
 
-    if (userId) {
-      subQuery = subQuery.eq("user_id", userId);
+    if (accountId) {
+      subQuery = subQuery.eq("id", accountId);
+    } else if (accountNumber) {
+      subQuery = subQuery.eq("login", String(accountNumber).trim());
     }
 
     const { data: subscribers, error: subError } = await subQuery;
@@ -55,6 +59,7 @@ export default async function handler(req, res) {
       events: events || [],
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    console.error("get-status error:", err);
+    return res.status(500).json({ error: err?.message || "Failed to load status." });
   }
 }

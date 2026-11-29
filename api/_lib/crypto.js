@@ -1,38 +1,33 @@
-import crypto from "node:crypto";
-
-const ALGO = "aes-256-gcm";
+import crypto from "crypto";
 
 function getKey() {
   const secret = process.env.ENCRYPTION_SECRET;
-  if (!secret) {
-    throw new Error("Missing ENCRYPTION_SECRET environment variable");
+  if (!secret || String(secret).length < 16) {
+    throw new Error("Missing ENCRYPTION_SECRET environment variable (16+ chars required).");
   }
-  return crypto.createHash("sha256").update(secret, "utf8").digest();
+  return crypto.createHash("sha256").update(String(secret)).digest();
 }
 
-export function encryptSecret(plaintext) {
+export function encryptSecret(plainText) {
   const key = getKey();
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv(ALGO, key, iv, { authTagLength: 16 });
-  const encrypted = Buffer.concat([
-    cipher.update(String(plaintext), "utf8"),
-    cipher.final(),
-  ]);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(plainText), "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return `${iv.toString("base64")}.${tag.toString("base64")}.${encrypted.toString("base64")}`;
+  return `${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
 }
 
 export function decryptSecret(payload) {
   const key = getKey();
-  const [ivB64, tagB64, dataB64] = String(payload).split(".");
-  if (!ivB64 || !tagB64 || !dataB64) {
-    throw new Error("Invalid encrypted payload format");
+  const parts = String(payload || "").split(":");
+  if (parts.length !== 3) {
+    throw new Error("Invalid encrypted secret format.");
   }
+  const [ivB64, tagB64, dataB64] = parts;
   const iv = Buffer.from(ivB64, "base64");
   const tag = Buffer.from(tagB64, "base64");
   const encrypted = Buffer.from(dataB64, "base64");
-
-  const decipher = crypto.createDecipheriv(ALGO, key, iv, { authTagLength: 16 });
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
 }

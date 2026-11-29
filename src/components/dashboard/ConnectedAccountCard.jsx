@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Server, Wallet, ShieldCheck, RefreshCw, TrendingUp, Trash2, Clock } from 'lucide-react';
 import { useCopyTrading } from '../../context/CopyTradingContext';
+import { deleteSubscriberAccount } from '../../services/metaapi';
 import DeleteConfirmModal from './DeleteConfirmModal';
 
 export default function ConnectedAccountCard() {
@@ -16,17 +17,11 @@ export default function ConnectedAccountCard() {
     setIsDeleting(true);
 
     try {
-      if (mt5Account?.metaAccountId && mt5Account.accountNumber !== '8880011') {
-        await fetch('/api/delete-mt5', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: mt5Account.metaAccountId,
-            role: 'subscriber',
-            accountNumber: mt5Account.accountNumber,
-          }),
-        });
-      }
+      await deleteSubscriberAccount({
+        accountId: mt5Account.accountId || mt5Account.metaAccountId,
+        metaAccountId: mt5Account.metaAccountId || mt5Account.accountId,
+        accountNumber: mt5Account.accountNumber,
+      });
     } catch (err) {
       console.error('Disconnect request error:', err);
     } finally {
@@ -39,6 +34,7 @@ export default function ConnectedAccountCard() {
         broker: '',
         server: '',
         accountNumber: '',
+        accountId: null,
         metaAccountId: null,
         subscriptionId: null,
         balance: 0,

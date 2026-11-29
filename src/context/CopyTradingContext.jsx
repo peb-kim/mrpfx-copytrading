@@ -1,461 +1,476 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
-  getAccountStatus,
-  updateAccountSettings,
-  disconnectMT5Account,
+  pollMT5Metrics,
+  updateSubscriberSettings,
   adminControlRequest,
 } from '../services/metaapi';
 
-const CopyTradingContext = createContext();
+const CopyTradingContext = createContext(null);
 
-const SESSION_STORAGE_KEY = 'mrpfx_active_session';
+const SESSION_KEY = 'mrpfx_active_session';
+const ADMIN_KEY_STORAGE = 'mrpfx_admin_session_key';
 
-const INITIAL_RISK_SETTINGS = {
-  mode: 'equity_percent',
-  riskPerTrade: 1.5,
-  fixedLotSize: 0.1,
-  maxDailyLoss: 5.0,
-  maxOverallLoss: 10.0,
-};
-
-const INITIAL_TRADE_PREFERENCES = {
-  allowedSymbols: {
-    XAUUSD: true,
-    US30: true,
-    USTEC: true,
-    BTCUSD: true,
+const INITIAL_STATE = {
+  isOnboarded: false,
+  isAdmin: false,
+  isModalOpen: false,
+  wizardStep: 1,
+  isCopying: false,
+  isSyncing: false,
+  isBackgroundSyncing: false,
+  hasConfirmedRisk: false,
+  toastMessage: null,
+  adminKey: '',
+  adminPrefill: {
+    accountNumber: '',
+    server: 'Deriv-Demo',
+    broker: 'Deriv',
   },
-  tradeDirection: 'both',
+  mt5Account: {
+    isConnected: false,
+    isValidating: false,
+    statusMessage: null,
+    broker: '',
+    server: '',
+    accountNumber: '',
+    balance: 0.0,
+    equity: 0.0,
+    margin: 0.0,
+    freeMargin: 0.0,
+    totalPnL: 0.0,
+    metaAccountId: null,
+    subscriptionId: null,
+  },
+  riskSettings: {
+    mode: 'equity_percent', // 'equity_percent' | 'fixed_lot'
+    riskPerTrade: 1.5,
+    fixedLotSize: 0.1,
+    maxDailyLoss: 5.0,
+    maxOverallLoss: 10.0,
+  },
+  tradePreferences: {
+    tradeDirection: 'both',
+    allowedSymbols: {
+      XAUUSD: true,
+      US30: true,
+      USTEC: true,
+      BTCUSD: true,
+    },
+  },
+  tradeHistory: [],
 };
-
-function readSavedSession() {
-  try {
-    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed?.isAdmin && parsed?.adminKey) {
-      return {
-        isAdmin: true,
-        adminKey: parsed.adminKey,
-        adminPrefill: parsed.adminPrefill || { accountNumber: '', server: 'Deriv-Demo', broker: 'Deriv' },
-        mt5Account: {
-          accountId: null,
-          broker: '',
-          server: '',
-          accountNumber: '',
-          balance: 0,
-          equity: 0,
-          margin: 0,
-          freeMargin: 0,
-          totalPnL: 0,
-          isConnected: false,
-          isValidating: false,
-        },
-      };
-    }
-    if (parsed && parsed.accountId) {
-      return {
-        isAdmin: false,
-        adminKey: null,
-        adminPrefill: null,
-        mt5Account: {
-          accountId: parsed.accountId,
-          broker: parsed.broker || '',
-          server: parsed.server || '',
-          accountNumber: parsed.accountNumber || '',
-          balance: Number(parsed.balance || 0),
-          equity: Number(parsed.equity || 0),
-          margin: Number(parsed.margin || 0),
-          freeMargin: Number(parsed.freeMargin || parsed.equity || 0),
-          totalPnL: Number(parsed.totalPnL || 0),
-          isConnected: Boolean(parsed.isConnected),
-          isValidating: Boolean(parsed.isValidating),
-        },
-      };
-    }
-  } catch {
-    // Ignore storage parse errors
-  }
-  return null;
-}
 
 export function CopyTradingProvider({ children }) {
-  const savedSession = readSavedSession();
+  const [state, setState] = useState(() => {
+    try {
+      const savedAdminKey = sessionStorage.getItem(ADMIN_KEY_STORAGE) || '';
+      const saved = sessionStorage.getItem(SESSION_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.isAdmin && savedAdminKey) {
+          return {
+            ...INITIAL_STATE,
+            isAdmin: true,
+            adminKey: savedAdminKey,
+            adminPrefill: {
+              ...INITIAL_STATE.adminPrefill,
+              ...(parsed?.adminPrefill || {}),
+            },
+          };
+        }
 
-  const [state, setState] = useState({
-    isAdmin: savedSession?.isAdmin || false,
-    adminKey: savedSession?.adminKey || null,
-    adminPrefill: savedSession?.adminPrefill || null,
-    mt5Account: savedSession?.mt5Account || {
-      accountId: null,
-      broker: '',
-      server: '',
-      accountNumber: '',
-      balance: 0,
-      equity: 0,
-      margin: 0,
-      freeMargin: 0,
-      totalPnL: 0,
-      isConnected: false,
-      isValidating: false,
-    },
-    isCopying: false,
-    riskSettings: INITIAL_RISK_SETTINGS,
-    tradePreferences: INITIAL_TRADE_PREFERENCES,
-    tradeHistory: [],
-    openPositions: [],
-    masterOnline: false,
-    lastSyncError: null,
-    lastSyncedAt: null,
+        const hasAccount = Boolean(
+          parsed?.mt5Account?.isConnected ||
+            parsed?.mt5Account?.isValidating ||
+            parsed?.mt5Account?.accountNumber ||
+            parsed?.mt5Account?.metaAccountId
+        );
+
+        return {
+          ...INITIAL_STATE,
+          isOnboarded: hasAccount,
+          isAdmin: false,
+          adminKey: '',
+          isCopying: Boolean(
+            parsed?.isCopying && parsed?.mt5Account?.isConnected && parsed?.hasConfirmedRisk
+          ),
+          hasConfirmedRisk: Boolean(parsed?.hasConfirmedRisk),
+          mt5Account: {
+            ...INITIAL_STATE.mt5Account,
+            ...(parsed?.mt5Account || {}),
+            isConnected: Boolean(parsed?.mt5Account?.isConnected),
+            isValidating: Boolean(parsed?.mt5Account?.isValidating),
+          },
+          riskSettings: {
+            ...INITIAL_STATE.riskSettings,
+            ...(parsed?.riskSettings || {}),
+          },
+          tradePreferences: {
+            ...INITIAL_STATE.tradePreferences,
+            ...(parsed?.tradePreferences || {}),
+          },
+          tradeHistory: Array.isArray(parsed?.tradeHistory) ? parsed.tradeHistory : [],
+        };
+      }
+    } catch (e) {
+      console.error('Failed to restore session state:', e);
+    }
+    return INITIAL_STATE;
   });
 
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalStep, setModalStep] = useState(1);
-  const [toast, setToast] = useState(null);
+  const [pendingRiskSettings, setPendingRiskSettings] = useState(state.riskSettings);
+  const [isRiskDirty, setIsRiskDirty] = useState(false);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
 
-  const showToast = (message, type = 'info') => {
-    setToast({ message, type });
-    setTimeout(() => setToast(null), 4000);
-  };
-
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const isFetchingRef = useRef(false);
-
-  const persistSession = (nextState) => {
+  useEffect(() => {
     try {
-      if (nextState.isAdmin && nextState.adminKey) {
+      if (state.isAdmin && state.adminKey) {
+        sessionStorage.setItem(ADMIN_KEY_STORAGE, state.adminKey);
         sessionStorage.setItem(
-          SESSION_STORAGE_KEY,
+          SESSION_KEY,
           JSON.stringify({
             isAdmin: true,
-            adminKey: nextState.adminKey,
-            adminPrefill: nextState.adminPrefill,
+            adminPrefill: state.adminPrefill,
           })
         );
         return;
       }
-      const acc = nextState.mt5Account;
-      if (acc && acc.accountId) {
+
+      sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+
+      const hasSession =
+        state.isOnboarded &&
+        Boolean(
+          state.mt5Account.isConnected ||
+            state.mt5Account.isValidating ||
+            state.mt5Account.accountNumber ||
+            state.mt5Account.metaAccountId
+        );
+
+      if (hasSession) {
         sessionStorage.setItem(
-          SESSION_STORAGE_KEY,
+          SESSION_KEY,
           JSON.stringify({
-            accountId: acc.accountId,
-            broker: acc.broker,
-            server: acc.server,
-            accountNumber: acc.accountNumber,
-            balance: acc.balance,
-            equity: acc.equity,
-            margin: acc.margin,
-            freeMargin: acc.freeMargin,
-            totalPnL: acc.totalPnL,
-            isConnected: acc.isConnected,
-            isValidating: acc.isValidating,
+            isOnboarded: state.isOnboarded,
+            isAdmin: false,
+            isCopying: state.isCopying,
+            hasConfirmedRisk: state.hasConfirmedRisk,
+            mt5Account: state.mt5Account,
+            riskSettings: state.riskSettings,
+            tradePreferences: state.tradePreferences,
+            tradeHistory: state.tradeHistory,
           })
         );
       } else {
-        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        sessionStorage.removeItem(SESSION_KEY);
       }
-    } catch {
-      // Ignore storage errors
+    } catch (e) {
+      console.error('Failed to save session state:', e);
     }
-  };
+  }, [
+    state.isAdmin,
+    state.adminKey,
+    state.adminPrefill,
+    state.isOnboarded,
+    state.isCopying,
+    state.hasConfirmedRisk,
+    state.mt5Account,
+    state.riskSettings,
+    state.tradePreferences,
+    state.tradeHistory,
+  ]);
 
-  useEffect(() => {
-    const accountId = state.mt5Account.accountId;
-    if (!accountId || state.isAdmin) return;
-
-    let cancelled = false;
-
-    const pollAccountStatus = async () => {
-      if (isFetchingRef.current) return;
-      isFetchingRef.current = true;
-
-      try {
-        const result = await getAccountStatus(accountId);
-        if (cancelled) return;
-
-        if (result.success && result.data) {
-          const d = result.data;
-          setState((prev) => {
-            const updated = {
-              ...prev,
-              mt5Account: {
-                ...prev.mt5Account,
-                balance: d.balance,
-                equity: d.equity,
-                margin: d.margin,
-                freeMargin: d.freeMargin,
-                totalPnL: d.totalPnL,
-                isConnected: d.isConnected,
-                isValidating: d.isValidating,
-              },
-              isCopying: d.isCopying,
-              riskSettings: d.riskSettings || prev.riskSettings,
-              tradePreferences: d.tradePreferences || prev.tradePreferences,
-              openPositions: d.openPositions || [],
-              tradeHistory: d.tradeHistory || [],
-              masterOnline: Boolean(d.masterOnline),
-              lastSyncError: d.lastError || null,
-              lastSyncedAt: d.lastUpdated || new Date().toISOString(),
-            };
-            persistSession(updated);
-            return updated;
-          });
-        } else if (result.statusCode === 404) {
-          sessionStorage.removeItem(SESSION_STORAGE_KEY);
-          setState((prev) => ({
-            ...prev,
-            mt5Account: {
-              accountId: null,
-              broker: '',
-              server: '',
-              accountNumber: '',
-              balance: 0,
-              equity: 0,
-              margin: 0,
-              freeMargin: 0,
-              totalPnL: 0,
-              isConnected: false,
-              isValidating: false,
-            },
-            isCopying: false,
-            openPositions: [],
-            tradeHistory: [],
-            lastSyncError: null,
-          }));
-          showToast('Account session removed.', 'info');
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setState((prev) => ({
-            ...prev,
-            lastSyncError: err.message || 'Status sync error',
-          }));
-        }
-      } finally {
-        isFetchingRef.current = false;
-      }
-    };
-
-    pollAccountStatus();
-    const interval = setInterval(pollAccountStatus, 3500);
-
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [state.mt5Account.accountId, state.isAdmin]);
-
-  const updateMT5Account = (accountDetails) => {
-    if (accountDetails?.isAdmin) {
-      setState((prev) => {
-        const next = {
-          ...prev,
-          isAdmin: true,
-          adminKey: accountDetails.adminKey,
-          adminPrefill: {
-            accountNumber: accountDetails.defaultAccountNumber || '',
-            server: accountDetails.defaultServer || 'Deriv-Demo',
-            broker: accountDetails.defaultBroker || 'Deriv',
-          },
-          mt5Account: {
-            accountId: null,
-            broker: '',
-            server: '',
-            accountNumber: '',
-            balance: 0,
-            equity: 0,
-            margin: 0,
-            freeMargin: 0,
-            totalPnL: 0,
-            isConnected: false,
-            isValidating: false,
-          },
-        };
-        persistSession(next);
-        return next;
-      });
-      showToast('Admin access granted.', 'success');
-      return;
-    }
-
-    setState((prev) => {
-      const next = {
-        ...prev,
-        isAdmin: false,
-        adminKey: null,
-        mt5Account: {
-          ...prev.mt5Account,
-          ...accountDetails,
-          isConnected: Boolean(accountDetails.isConnected),
-          isValidating: Boolean(accountDetails.isValidating),
-        },
-        lastSyncError: null,
-      };
-      persistSession(next);
-      return next;
-    });
-
-    if (accountDetails.isConnected) {
-      showToast(`Connected MT5 Account (${accountDetails.accountNumber})`, 'success');
-    } else {
-      showToast(`MT5 Account (${accountDetails.accountNumber}) saved. Connecting...`, 'info');
-    }
-  };
-
-  const runAdminAction = async (payload) => {
-    const adminKey = stateRef.current.adminKey;
-    if (!adminKey) {
-      return { success: false, message: 'Admin session expired.' };
-    }
-    return adminControlRequest(payload, adminKey);
-  };
+  const setToastMessage = (msg) => setState((prev) => ({ ...prev, toastMessage: msg }));
+  const setIsOnboarded = (status) => setState((prev) => ({ ...prev, isOnboarded: status }));
+  const setIsModalOpen = (open) => setState((prev) => ({ ...prev, isModalOpen: open }));
+  const setWizardStep = (step) => setState((prev) => ({ ...prev, wizardStep: step }));
 
   const exitAdminMode = () => {
-    sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    setState((prev) => ({
-      ...prev,
-      isAdmin: false,
-      adminKey: null,
-      adminPrefill: null,
-    }));
-    showToast('Exited Admin mode.', 'info');
+    sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+    sessionStorage.removeItem(SESSION_KEY);
+    setState({
+      ...INITIAL_STATE,
+      toastMessage: 'Admin session closed.',
+    });
   };
 
-  const disconnectAccount = async () => {
-    const accountId = stateRef.current.mt5Account.accountId;
-
-    sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    setState((prev) => ({
-      ...prev,
-      isAdmin: false,
-      adminKey: null,
-      mt5Account: {
-        accountId: null,
-        broker: '',
-        server: '',
-        accountNumber: '',
-        balance: 0,
-        equity: 0,
-        margin: 0,
-        freeMargin: 0,
-        totalPnL: 0,
-        isConnected: false,
-        isValidating: false,
-      },
-      isCopying: false,
-      openPositions: [],
-      tradeHistory: [],
-      lastSyncError: null,
-    }));
-
-    if (accountId) {
-      await disconnectMT5Account(accountId);
-    }
-
-    showToast('MT5 Account disconnected.', 'info');
-  };
+  const runAdminAction = useCallback(
+    async (payload) => {
+      return adminControlRequest(payload, state.adminKey);
+    },
+    [state.adminKey]
+  );
 
   const toggleCopying = async () => {
-    const current = stateRef.current;
-    if (!current.mt5Account.accountId) {
-      showToast('Please connect your MT5 account first.', 'error');
-      return;
-    }
-
-    const nextCopyingState = !current.isCopying;
-    setState((prev) => ({ ...prev, isCopying: nextCopyingState }));
-
-    const result = await updateAccountSettings(current.mt5Account.accountId, {
-      isCopying: nextCopyingState,
-    });
-
-    if (!result.success) {
-      setState((prev) => ({ ...prev, isCopying: !nextCopyingState }));
-      showToast(result.message || 'Failed to update copy state.', 'error');
-      return;
-    }
-
-    showToast(
-      nextCopyingState
-        ? 'Copy trading started. Mirroring live master signals.'
-        : 'Copy trading stopped.',
-      nextCopyingState ? 'success' : 'info'
-    );
-  };
-
-  const updateRiskSettings = async (newSettings) => {
-    const current = stateRef.current;
-    const mergedRisk = { ...current.riskSettings, ...newSettings };
-
-    setState((prev) => ({ ...prev, riskSettings: mergedRisk }));
-
-    if (current.mt5Account.accountId) {
-      const result = await updateAccountSettings(current.mt5Account.accountId, {
-        riskSettings: mergedRisk,
-      });
-
-      if (!result.success) {
-        showToast(result.message || 'Failed to save risk parameters.', 'error');
+    if (!state.isCopying) {
+      if (!state.mt5Account.isConnected) {
+        setToastMessage('Account is still validating or disconnected from broker.');
+        return;
+      }
+      if (!state.hasConfirmedRisk) {
+        setToastMessage('Please review and save your risk settings before starting copy trading.');
         return;
       }
     }
 
-    showToast('Risk management parameters saved.', 'success');
+    const nextState = !state.isCopying;
+
+    if (state.mt5Account.accountNumber !== '8880011' && state.mt5Account.metaAccountId) {
+      setState((prev) => ({ ...prev, isSyncing: true }));
+      try {
+        const res = await updateSubscriberSettings({
+          action: nextState ? 'start_copying' : 'stop_copying',
+          accountId: state.mt5Account.metaAccountId,
+          accountNumber: state.mt5Account.accountNumber,
+          isCopying: nextState,
+          riskSettings: state.riskSettings,
+          tradePreferences: state.tradePreferences,
+        });
+        if (!res.success) {
+          setToastMessage(res.message || 'Unable to update copy trading status.');
+          return;
+        }
+      } catch (err) {
+        console.error('Copy toggle error:', err);
+        setToastMessage('Network error updating copy trading status.');
+        return;
+      } finally {
+        setState((prev) => ({ ...prev, isSyncing: false }));
+      }
+    }
+
+    setState((prev) => ({ ...prev, isCopying: nextState }));
+    setToastMessage(nextState ? 'Copy trading activated successfully.' : 'Copy trading stopped.');
+  };
+
+  const updateMT5Account = (details) => {
+    if (details?.isAdmin && details?.adminKey) {
+      sessionStorage.setItem(ADMIN_KEY_STORAGE, details.adminKey);
+      setState((prev) => ({
+        ...prev,
+        isAdmin: true,
+        isOnboarded: false,
+        isModalOpen: false,
+        adminKey: details.adminKey,
+        adminPrefill: {
+          accountNumber: details.defaultAccountNumber || details.accountNumber || '',
+          server: details.defaultServer || details.server || 'Deriv-Demo',
+          broker: details.defaultBroker || details.broker || 'Deriv',
+        },
+        toastMessage: 'Admin access granted.',
+      }));
+      return;
+    }
+
+    const hasAccount = Boolean(
+      details?.isConnected ||
+        details?.isValidating ||
+        details?.accountNumber ||
+        details?.metaAccountId ||
+        details?.accountId
+    );
+    setState((prev) => ({
+      ...prev,
+      isAdmin: false,
+      adminKey: '',
+      isOnboarded: hasAccount,
+      isCopying: details?.isConnected ? prev.isCopying : false,
+      tradeHistory: Array.isArray(details?.tradeHistory) ? details.tradeHistory : prev.tradeHistory,
+      mt5Account: {
+        ...prev.mt5Account,
+        ...details,
+        metaAccountId: details?.metaAccountId ?? details?.accountId ?? prev.mt5Account.metaAccountId,
+        isConnected: Boolean(details?.isConnected),
+        isValidating: Boolean(details?.isValidating),
+      },
+    }));
+  };
+
+  const syncAccountData = useCallback(
+    async (isSilent = false) => {
+      const hasIdentifier = Boolean(
+        state.mt5Account.metaAccountId || state.mt5Account.accountNumber
+      );
+      if (!state.isOnboarded || state.isAdmin || !hasIdentifier) return;
+
+      if (state.mt5Account.accountNumber === '8880011') {
+        if (!isSilent) setToastMessage('Account synced successfully.');
+        return;
+      }
+
+      if (isSilent) {
+        setState((prev) => ({ ...prev, isBackgroundSyncing: true }));
+      } else {
+        setState((prev) => ({ ...prev, isSyncing: true }));
+      }
+
+      try {
+        const result = await pollMT5Metrics({
+          metaAccountId: state.mt5Account.metaAccountId,
+          accountNumber: state.mt5Account.accountNumber,
+        });
+
+        if (result.success && result.data) {
+          const connected = Boolean(result.data.isConnected);
+          const validating = Boolean(result.data.isValidating);
+
+          setState((prev) => ({
+            ...prev,
+            isCopying: connected ? prev.isCopying : false,
+            tradeHistory: Array.isArray(result.data.tradeHistory)
+              ? result.data.tradeHistory
+              : prev.tradeHistory,
+            mt5Account: {
+              ...prev.mt5Account,
+              metaAccountId: result.data.accountId || prev.mt5Account.metaAccountId,
+              isConnected: connected,
+              isValidating: validating,
+              statusMessage: connected
+                ? null
+                : result.data.connectionStatus || 'Validating / Deploying on VPS',
+              balance: result.data.balance ?? prev.mt5Account.balance,
+              equity: result.data.equity ?? prev.mt5Account.equity,
+              margin: result.data.margin ?? prev.mt5Account.margin,
+              freeMargin: result.data.freeMargin ?? prev.mt5Account.freeMargin,
+              totalPnL: result.data.totalPnL ?? prev.mt5Account.totalPnL,
+            },
+          }));
+          if (!isSilent) {
+            setToastMessage(
+              connected
+                ? 'Account synced successfully.'
+                : 'Account status refreshed (still validating).'
+            );
+          }
+        }
+      } catch (err) {
+        console.error('Account sync error:', err);
+      } finally {
+        setState((prev) => ({
+          ...prev,
+          isSyncing: false,
+          isBackgroundSyncing: false,
+        }));
+      }
+    },
+    [state.isOnboarded, state.isAdmin, state.mt5Account.metaAccountId, state.mt5Account.accountNumber]
+  );
+
+  useEffect(() => {
+    const hasIdentifier = Boolean(
+      state.mt5Account?.metaAccountId || state.mt5Account?.accountNumber
+    );
+    if (
+      !state.isOnboarded ||
+      state.isAdmin ||
+      !hasIdentifier ||
+      state.mt5Account?.accountNumber === '8880011'
+    ) {
+      return;
+    }
+
+    const intervalId = setInterval(() => {
+      syncAccountData(true);
+    }, 10000);
+
+    return () => clearInterval(intervalId);
+  }, [
+    state.isOnboarded,
+    state.isAdmin,
+    state.mt5Account?.metaAccountId,
+    state.mt5Account?.accountNumber,
+    syncAccountData,
+  ]);
+
+  const stageRiskSettings = (newSettings) => {
+    setPendingRiskSettings((prev) => ({ ...prev, ...newSettings }));
+    setIsRiskDirty(true);
+  };
+
+  const confirmRiskSettings = async () => {
+    const updatedRisk = pendingRiskSettings;
+    setState((prev) => ({
+      ...prev,
+      riskSettings: updatedRisk,
+      hasConfirmedRisk: true,
+    }));
+    setIsRiskDirty(false);
+    setShowConfirmModal(false);
+
+    if (state.mt5Account.accountNumber !== '8880011' && state.mt5Account.metaAccountId) {
+      try {
+        await updateSubscriberSettings({
+          action: 'update_risk',
+          accountId: state.mt5Account.metaAccountId,
+          accountNumber: state.mt5Account.accountNumber,
+          riskSettings: updatedRisk,
+          tradePreferences: state.tradePreferences,
+          isCopying: state.isCopying,
+        });
+      } catch (e) {
+        console.error('Failed to sync updated risk settings:', e);
+      }
+    }
+
+    setToastMessage('Risk settings saved and confirmed.');
+  };
+
+  const cancelRiskChanges = () => {
+    setPendingRiskSettings(state.riskSettings);
+    setIsRiskDirty(false);
+    setShowConfirmModal(false);
   };
 
   const updateTradePreferences = async (newPrefs) => {
-    const current = stateRef.current;
-    const mergedPrefs = {
-      ...current.tradePreferences,
-      ...newPrefs,
-      allowedSymbols: {
-        ...current.tradePreferences.allowedSymbols,
-        ...(newPrefs.allowedSymbols || {}),
-      },
-    };
+    const mergedPrefs = { ...state.tradePreferences, ...newPrefs };
+    setState((prev) => ({
+      ...prev,
+      tradePreferences: mergedPrefs,
+    }));
 
-    setState((prev) => ({ ...prev, tradePreferences: mergedPrefs }));
-
-    if (current.mt5Account.accountId) {
-      const result = await updateAccountSettings(current.mt5Account.accountId, {
-        tradePreferences: mergedPrefs,
-      });
-
-      if (!result.success) {
-        showToast(result.message || 'Failed to save trade preferences.', 'error');
-        return;
+    if (state.mt5Account.accountNumber !== '8880011' && state.mt5Account.metaAccountId) {
+      try {
+        await updateSubscriberSettings({
+          action: 'update_preferences',
+          accountId: state.mt5Account.metaAccountId,
+          accountNumber: state.mt5Account.accountNumber,
+          riskSettings: state.riskSettings,
+          tradePreferences: mergedPrefs,
+          isCopying: state.isCopying,
+        });
+      } catch (e) {
+        console.error('Failed to sync updated trade preferences:', e);
       }
     }
 
-    showToast('Trading pair & direction preferences updated.', 'success');
-  };
-
-  const openConnectModal = (step = 1) => {
-    setModalStep(step);
-    setIsModalOpen(true);
+    setToastMessage('Pairs updated.');
   };
 
   return (
     <CopyTradingContext.Provider
       value={{
         state,
-        isAdmin: Boolean(state.isAdmin),
-        isModalOpen,
+        isOnboarded: state.isOnboarded,
+        isAdmin: state.isAdmin,
+        isModalOpen: state.isModalOpen,
+        wizardStep: state.wizardStep,
+        pendingRiskSettings,
+        isRiskDirty,
+        showConfirmModal,
+        setShowConfirmModal,
+        setToastMessage,
+        setIsOnboarded,
         setIsModalOpen,
-        modalStep,
-        setModalStep,
-        openConnectModal,
+        setWizardStep,
+        toggleCopying,
+        syncAccountData,
         updateMT5Account,
-        disconnectAccount,
+        stageRiskSettings,
+        confirmRiskSettings,
+        cancelRiskChanges,
+        updateTradePreferences,
         runAdminAction,
         exitAdminMode,
-        toggleCopying,
-        updateRiskSettings,
-        updateTradePreferences,
-        toast,
-        showToast,
       }}
     >
       {children}
@@ -463,4 +478,8 @@ export function CopyTradingProvider({ children }) {
   );
 }
 
-export const useCopyTrading = () => useContext(CopyTradingContext);
+export function useCopyTrading() {
+  const context = useContext(CopyTradingContext);
+  if (!context) throw new Error('useCopyTrading must be used within a CopyTradingProvider');
+  return context;
+}

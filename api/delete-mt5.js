@@ -1,29 +1,32 @@
 import { getSupabaseAdmin } from "./_lib/supabaseAdmin.js";
 
 export default async function handler(req, res) {
-  if (req.method !== "DELETE" && req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
+  if (req.method !== "POST") {
+    return res.status(405).json({ success: false, message: "Method not allowed." });
   }
 
   try {
-    const id = req.query?.id || req.body?.id;
-    const role = req.query?.role || req.body?.role || "subscriber";
-
-    if (!id) {
-      return res.status(400).json({ error: "Account id is required" });
-    }
-
+    const { accountId, metaAccountId, accountNumber } = req.body || {};
+    const targetId = accountId || metaAccountId;
     const supabase = getSupabaseAdmin();
-    const table = role === "master" ? "master_account" : "subscriber_accounts";
 
-    const { error } = await supabase.from(table).delete().eq("id", id);
-
-    if (error) {
-      return res.status(500).json({ error: error.message });
+    if (targetId) {
+      await supabase.from("subscriber_accounts").delete().eq("id", targetId);
+    } else if (accountNumber) {
+      await supabase
+        .from("subscriber_accounts")
+        .delete()
+        .eq("login", String(accountNumber).trim());
     }
 
-    return res.status(200).json({ deleted: true, id, role });
+    return res.status(200).json({
+      success: true,
+      message: "Account disconnected cleanly.",
+    });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    console.error("delete-mt5 error:", err);
+    return res
+      .status(500)
+      .json({ success: false, message: err?.message || "Unable to disconnect account." });
   }
 }

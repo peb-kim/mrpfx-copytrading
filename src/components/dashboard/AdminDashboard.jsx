@@ -15,8 +15,6 @@ import {
   TrendingDown,
   History,
   Calendar,
-  ChevronLeft,
-  ChevronRight,
   Clock,
 } from 'lucide-react';
 import { useCopyTrading } from '../../context/CopyTradingContext';
@@ -36,11 +34,8 @@ export default function AdminDashboard() {
   const [feedback, setFeedback] = useState(null);
   const didInitialFetch = useRef(false);
 
-  // Date/day filter state for Master trade history
   const [dateFilter, setDateFilter] = useState('all'); // 'all' | 'today' | 'week' | 'month' | 'day'
-  const [selectedDay, setSelectedDay] = useState(''); // YYYY-MM-DD
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 8;
+  const [selectedDay, setSelectedDay] = useState('');
 
   const [masterForm, setMasterForm] = useState({
     accountNumber: adminPrefill.accountNumber || '',
@@ -82,15 +77,6 @@ export default function AdminDashboard() {
     if (!isAdmin || didInitialFetch.current) return;
     didInitialFetch.current = true;
     loadOverview();
-  }, [isAdmin, loadOverview]);
-
-  // Auto-refresh live balances & trades every 8 seconds while Admin Dashboard is open
-  useEffect(() => {
-    if (!isAdmin) return;
-    const interval = setInterval(() => {
-      loadOverview();
-    }, 8000);
-    return () => clearInterval(interval);
   }, [isAdmin, loadOverview]);
 
   if (!isAdmin) return null;
@@ -149,7 +135,6 @@ export default function AdminDashboard() {
     }
   };
 
-  // Filter Master trades by date / specific day
   const filteredTrades = masterTrades.filter((trade) => {
     if (!trade || !trade.timestamp) return false;
     if (dateFilter === 'all') return true;
@@ -179,20 +164,12 @@ export default function AdminDashboard() {
     return true;
   });
 
-  const filteredTotalTrades = filteredTrades.length;
-  const filteredTotalPnL = filteredTrades.reduce(
-    (sum, t) => sum + Number(t.profit || 0),
-    0
-  );
-
-  const overallTotalTrades = masterTrades.length;
-  const overallTotalPnL = masterAccount
-    ? Number(masterAccount.totalPnL || filteredTotalPnL)
-    : filteredTotalPnL;
-
-  const totalPages = Math.ceil(filteredTrades.length / itemsPerPage) || 1;
-  const startIndex = (currentPage - 1) * itemsPerPage;
-  const paginatedTrades = filteredTrades.slice(startIndex, startIndex + itemsPerPage);
+  const totalTradesCount = filteredTrades.length;
+  const totalTradesPnL = filteredTrades.reduce((sum, t) => sum + Number(t.profit || 0), 0);
+  const displayedPnL =
+    dateFilter === 'all' && masterAccount && Number(masterAccount.totalPnL || 0) !== 0
+      ? Number(masterAccount.totalPnL)
+      : totalTradesPnL;
 
   const subscriberAccounts = accounts.filter((acc) =>
     (acc.copyFactoryRoles || []).includes('SUBSCRIBER')
@@ -200,7 +177,6 @@ export default function AdminDashboard() {
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      {/* Top Admin Header */}
       <div className="bg-[#000066] text-white rounded-2xl p-6 shadow-lg flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
           <div className="w-11 h-11 rounded-xl bg-[#FFFF99] text-[#000066] flex items-center justify-center shrink-0">
@@ -216,7 +192,7 @@ export default function AdminDashboard() {
               </span>
             </div>
             <p className="text-xs text-slate-300 mt-0.5">
-              Manage your Master MT5 account, inspect Master trade performance, and monitor connected subscriber accounts.
+              Master account details, trade performance, and connected accounts.
             </p>
           </div>
         </div>
@@ -261,7 +237,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Master Account Live Details & Metrics Summary */}
+      {/* Master Account Details & Totals */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2.5">
@@ -275,7 +251,7 @@ export default function AdminDashboard() {
               <p className="text-xs text-slate-500 font-semibold">
                 {masterAccount
                   ? `#${masterAccount.login} · ${masterAccount.server}`
-                  : 'No Master MT5 account configured yet'}
+                  : 'No Master account configured'}
               </p>
             </div>
           </div>
@@ -305,13 +281,12 @@ export default function AdminDashboard() {
                 className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Remove Master</span>
+                <span>Remove</span>
               </button>
             </div>
           )}
         </div>
 
-        {/* 5 KPI Cards for Master Account */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-100">
             <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block mb-1">
@@ -345,7 +320,7 @@ export default function AdminDashboard() {
               Total Trades
             </span>
             <span className="text-sm sm:text-base font-black text-slate-900">
-              {overallTotalTrades}
+              {totalTradesCount}
             </span>
           </div>
 
@@ -355,24 +330,24 @@ export default function AdminDashboard() {
             </span>
             <span
               className={`text-sm sm:text-base font-black flex items-center gap-1 ${
-                overallTotalPnL >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                displayedPnL >= 0 ? 'text-emerald-700' : 'text-rose-700'
               }`}
             >
-              {overallTotalPnL >= 0 ? (
+              {displayedPnL >= 0 ? (
                 <TrendingUp className="w-4 h-4 shrink-0" />
               ) : (
                 <TrendingDown className="w-4 h-4 shrink-0" />
               )}
               <span>
-                {overallTotalPnL >= 0 ? '+' : '-'}$
-                {Math.abs(overallTotalPnL).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                {displayedPnL >= 0 ? '+' : '-'}$
+                {Math.abs(displayedPnL).toLocaleString('en-US', { minimumFractionDigits: 2 })}
               </span>
             </span>
           </div>
         </div>
       </div>
 
-      {/* Add / Update Master Account Form */}
+      {/* Add / Update Master Account */}
       <form
         onSubmit={handleSetupMaster}
         className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4"
@@ -380,14 +355,14 @@ export default function AdminDashboard() {
         <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
           <Server className="w-4 h-4 text-[#000066]" />
           <h2 className="text-sm font-extrabold text-[#000066] uppercase tracking-wider">
-            {masterAccount ? 'Update Master MT5 Account' : 'Add Master MT5 Account'}
+            {masterAccount ? 'Update Master Account' : 'Add Master Account'}
           </h2>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
-              Master MT5 Login ID
+              Master Login ID
             </label>
             <input
               type="text"
@@ -401,7 +376,7 @@ export default function AdminDashboard() {
 
           <div>
             <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
-              Master MT5 Trading Password
+              Trading Password
             </label>
             <input
               type="password"
@@ -415,7 +390,7 @@ export default function AdminDashboard() {
 
           <div>
             <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
-              Broker Server Name
+              Server Name
             </label>
             <input
               type="text"
@@ -449,18 +424,18 @@ export default function AdminDashboard() {
           {busy ? (
             <>
               <Loader2 className="w-4 h-4 text-[#FFFF99] animate-spin" />
-              <span>Saving Master Account...</span>
+              <span>Saving...</span>
             </>
           ) : (
             <>
               <PlusCircle className="w-4 h-4 text-[#FFFF99]" />
-              <span>{masterAccount ? 'Update Master Account' : 'Connect Master Account'}</span>
+              <span>{masterAccount ? 'Update Master Account' : 'Save Master Account'}</span>
             </>
           )}
         </button>
       </form>
 
-      {/* Master Trade History with Date / Specific Day Filter */}
+      {/* Master Trade History with Date / Day Filter */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
@@ -469,9 +444,9 @@ export default function AdminDashboard() {
               Master Trade History
             </h2>
             <span className="text-xs font-bold text-slate-500">
-              ({filteredTotalTrades} trades ·{' '}
-              <span className={filteredTotalPnL >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                {filteredTotalPnL >= 0 ? '+' : '-'}${Math.abs(filteredTotalPnL).toFixed(2)}
+              ({totalTradesCount} trades ·{' '}
+              <span className={totalTradesPnL >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
+                {totalTradesPnL >= 0 ? '+' : '-'}${Math.abs(totalTradesPnL).toFixed(2)}
               </span>
               )
             </span>
@@ -482,10 +457,7 @@ export default function AdminDashboard() {
               <Calendar className="w-3.5 h-3.5 ml-1 text-slate-400" />
               <button
                 type="button"
-                onClick={() => {
-                  setDateFilter('all');
-                  setCurrentPage(1);
-                }}
+                onClick={() => setDateFilter('all')}
                 className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                   dateFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'
                 }`}
@@ -494,42 +466,27 @@ export default function AdminDashboard() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setDateFilter('today');
-                  setCurrentPage(1);
-                }}
+                onClick={() => setDateFilter('today')}
                 className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                  dateFilter === 'today'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'hover:text-slate-900'
+                  dateFilter === 'today' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'
                 }`}
               >
                 Today
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setDateFilter('week');
-                  setCurrentPage(1);
-                }}
+                onClick={() => setDateFilter('week')}
                 className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                  dateFilter === 'week'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'hover:text-slate-900'
+                  dateFilter === 'week' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'
                 }`}
               >
                 This Week
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setDateFilter('month');
-                  setCurrentPage(1);
-                }}
+                onClick={() => setDateFilter('month')}
                 className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                  dateFilter === 'month'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'hover:text-slate-900'
+                  dateFilter === 'month' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'
                 }`}
               >
                 This Month
@@ -542,9 +499,8 @@ export default function AdminDashboard() {
               onChange={(e) => {
                 setSelectedDay(e.target.value);
                 setDateFilter(e.target.value ? 'day' : 'all');
-                setCurrentPage(1);
               }}
-              aria-label="Filter by specific day"
+              aria-label="Filter by day"
               className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer focus:outline-none ${
                 dateFilter === 'day'
                   ? 'bg-blue-50 border-[#000066] text-[#000066]'
@@ -554,7 +510,7 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        <div className="overflow-x-auto min-h-[160px]">
+        <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse min-w-[560px]">
             <thead>
               <tr className="border-b border-slate-100 text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
@@ -568,8 +524,8 @@ export default function AdminDashboard() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
-              {paginatedTrades.length > 0 ? (
-                paginatedTrades.map((trade, idx) => (
+              {filteredTrades.length > 0 ? (
+                filteredTrades.map((trade, idx) => (
                   <tr key={`${trade.id}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-2 text-slate-400 font-mono text-[11px]">
                       {trade.ticket}
@@ -612,43 +568,16 @@ export default function AdminDashboard() {
               ) : (
                 <tr>
                   <td colSpan="7" className="py-8 text-center text-xs text-slate-400 font-medium">
-                    No Master trades recorded for the selected period.
+                    No Master trades for the selected filter.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
-
-        <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs font-semibold text-slate-500">
-          <span>
-            Showing {paginatedTrades.length} of {filteredTrades.length} trades
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
-              disabled={currentPage === 1}
-              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span>
-              Page {currentPage} of {totalPages}
-            </span>
-            <button
-              type="button"
-              onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
-              disabled={currentPage === totalPages || totalPages === 0}
-              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
       </div>
 
-      {/* Connected Subscriber Accounts */}
+      {/* Connected Accounts */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
@@ -715,7 +644,7 @@ export default function AdminDashboard() {
                     className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Disconnect Account</span>
+                    <span>Remove</span>
                   </button>
                 </div>
               );

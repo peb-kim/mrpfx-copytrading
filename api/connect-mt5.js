@@ -1,43 +1,46 @@
 import { encryptSecret } from "./_lib/crypto.js";
 import { getSupabaseAdmin } from "./_lib/supabaseAdmin.js";
 
-function getExpectedAdminConfig() {
-  const adminLogin = String(process.env.ADMIN_LOGIN_ID || "5565").trim();
-  const adminPassword = String(process.env.ADMIN_ACCESS_PASSWORD || "550003").trim();
-  const adminSessionKey = String(
-    process.env.ADMIN_SESSION_KEY || process.env.ADMIN_ACCESS_PASSWORD || "550003"
+function getAdminConfig() {
+  const login = String(process.env.ADMIN_LOGIN || process.env.ADMIN_LOGIN_ID || "5565").trim();
+  const password = String(
+    process.env.ADMIN_ACCESS_KEY || process.env.ADMIN_ACCESS_PASSWORD || "550003"
   ).trim();
-
-  return { adminLogin, adminPassword, adminSessionKey };
+  const sessionKey = String(
+    process.env.ADMIN_SESSION_KEY || process.env.ADMIN_ACCESS_KEY || "550003"
+  ).trim();
+  return { login, password, sessionKey };
 }
 
-function checkAdminAuth(req) {
-  const { adminSessionKey, adminPassword } = getExpectedAdminConfig();
-  const provided = String(req.headers["x-admin-key"] || "").trim();
+function isAdminAuthorized(req) {
+  const { password, sessionKey } = getAdminConfig();
+  const provided = String(
+    req.headers["x-admin-key"] || req.body?.adminKey || req.query?.adminKey || ""
+  ).trim();
   if (!provided) return false;
-  return provided === adminSessionKey || provided === adminPassword;
+  return provided === sessionKey || provided === password;
 }
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return res.status(405).json({ success: false, message: "Method not allowed" });
+    return res.status(405).json({ success: false, message: "Method not allowed." });
   }
 
   try {
     const body = req.body || {};
     const { action } = body;
 
-    // 1. Admin Login Check (executes FIRST, independent of Supabase)
-    const { adminLogin, adminPassword, adminSessionKey } = getExpectedAdminConfig();
+    // 1. Unified Admin Login Check (runs before touching Supabase)
+    const { login: expectedLogin, password: expectedPassword, sessionKey } = getAdminConfig();
     const submittedLogin = String(body.accountNumber || body.login || "").trim();
     const submittedPassword = String(body.password || "").trim();
 
-    if (!action && submittedLogin === adminLogin && submittedPassword === adminPassword) {
+    if (!action && submittedLogin === expectedLogin && submittedPassword === expectedPassword) {
       return res.status(200).json({
         success: true,
         data: {
           isAdmin: true,
-          adminKey: adminSessionKey,
+          adminKey: sessionKey,
           defaultAccountNumber: "",
           defaultServer: String(body.server || "Deriv-Demo").trim(),
           defaultBroker: String(body.broker || "Deriv").trim(),
@@ -47,10 +50,10 @@ export default async function handler(req, res) {
 
     const supabase = getSupabaseAdmin();
 
-    // 2. Admin Overview (Master metrics, Master trade history, Connected Subscribers)
+    // 2. Admin Overview: Master details, Master trade history, Connected accounts
     if (action === "admin_overview") {
-      if (!checkAdminAuth(req)) {
-        return res.status(401).json({ success: false, message: "Unauthorized admin session." });
+      if (!isAdminAuthorized(req)) {
+        return res.status(401).json({ success: false, message: "Unauthorized admin request." });
       }
 
       const { data: master, error: masterErr } = await supabase
@@ -58,6 +61,7 @@ export default async function handler(req, res) {
         .select(
           "id, label, login, server, status, balance, equity, margin, free_margin, total_pnl, last_error, last_heartbeat, updated_at"
         )
+        .order("updated_at", { ascending: false })
         .limit(1)
         .maybeSingle();
 
@@ -131,7 +135,7 @@ export default async function handler(req, res) {
       const masterTrades = (masterEvents || []).map((ev) => ({
         id: ev.master_ticket || ev.id,
         ticket: ev.master_ticket || ev.id,
-        symbol: ev.symbol,
+        symbol: ev.mapped_symbol || ev.symbol,
         type: ev.side,
         lots: Number(ev.volume || 0),
         openPrice: Number(ev.open_price || 0),
@@ -168,33 +172,39 @@ export default async function handler(req, res) {
 
     // 3. Admin Add / Update Master Account
     if (action === "setup_master" || body.role === "master") {
-      if (action === "setup_master" && !checkAdminAuth(req)) {
-        return res.status(401).json({ success: false, message: "Unauthorized admin session." });
+      if (action === "setup_master" && !isAdminAuthorized(req)) {
+        return res.status(401).json({ success: false, message: "Unauthorized admin request." });
       }
 
-      const login = String(body.accountNumber || body.login || "").trim();
-      const password = String(body.password || "");
-      const server = String(body.server || "").trim();
+      const cleanLogin = String(body.accountNumber || body.login || "").trim();
+      const rawPassword = String(body.password || "");
+      const cleanServer = String(body.server || "").trim();
       const label = String(body.strategyName || body.label || "MR P FX Master").trim();
 
-      if (!login || !password || !server) {
+      if (!cleanLogin || !rawPassword || !cleanServer) {
         return res
           .status(400)
           .json({ success: false, message: "Master login, password, and server are required." });
       }
 
-      const encrypted_password = encryptSecret(password);
-      const { data: existing } = await supabase
+      const encrypted_password = encryptSecret(rawPassword);
+
+      const { data: existing, error: existingErr } = await supabase
         .from("master_account")
         .select("id")
+        .order("updated_at", { ascending: false })
         .limit(1)
         .maybeSingle();
 
+      if (existingErr) {
+        return res.status(500).json({ success: false, message: existingErr.message });
+      }
+
       const payload = {
         label,
-        login,
+        login: cleanLogin,
         encrypted_password,
-        server,
+        server: cleanServer,
         status: "CONNECTING",
         last_error: null,
       };
@@ -204,12 +214,12 @@ export default async function handler(req, res) {
             .from("master_account")
             .update(payload)
             .eq("id", existing.id)
-            .select("id, label, login, server, status")
+            .select("id, label, login, server, status, balance, equity, margin, free_margin, total_pnl")
             .single()
         : await supabase
             .from("master_account")
             .insert(payload)
-            .select("id, label, login, server, status")
+            .select("id, label, login, server, status, balance, equity, margin, free_margin, total_pnl")
             .single();
 
       if (error) {
@@ -228,8 +238,8 @@ export default async function handler(req, res) {
 
     // 4. Admin Remove Master or Subscriber Account
     if (action === "delete_account" || action === "delete_subscriber" || action === "delete_strategy") {
-      if (!checkAdminAuth(req)) {
-        return res.status(401).json({ success: false, message: "Unauthorized admin session." });
+      if (!isAdminAuthorized(req)) {
+        return res.status(401).json({ success: false, message: "Unauthorized admin request." });
       }
 
       const targetId = body.accountId || body.subscriberAccountId;
@@ -250,25 +260,25 @@ export default async function handler(req, res) {
     }
 
     // 5. Subscriber Onboarding Connect
-    const login = String(body.accountNumber || body.login || "").trim();
-    const password = String(body.password || "");
-    const server = String(body.server || "").trim();
-    const broker = String(body.broker || "").trim();
+    const cleanLogin = String(body.accountNumber || body.login || "").trim();
+    const rawPassword = String(body.password || "");
+    const cleanServer = String(body.server || "").trim();
+    const cleanBroker = String(body.broker || "").trim();
 
-    if (!login || !password || !server) {
+    if (!cleanLogin || !rawPassword || !cleanServer) {
       return res
         .status(400)
-        .json({ success: false, message: "login, password, and server are required" });
+        .json({ success: false, message: "Please fill in all required fields." });
     }
 
-    const encrypted_password = encryptSecret(password);
+    const encrypted_password = encryptSecret(rawPassword);
     const riskSettings = body.riskSettings || {};
     const tradePreferences = body.tradePreferences || {};
     const riskMode = riskSettings.mode || "equity_percent";
     const riskValue =
       riskMode === "fixed_lot"
-        ? Number(riskSettings.fixedLotSize || 0.1)
-        : Number(riskSettings.riskPerTrade || 1.5);
+        ? Number(riskSettings.fixedLotSize ?? 0.1)
+        : Number(riskSettings.riskPerTrade ?? 1.5);
 
     const symbolMap = {
       allowedSymbols: tradePreferences.allowedSymbols || {
@@ -278,17 +288,17 @@ export default async function handler(req, res) {
         BTCUSD: true,
       },
       tradeDirection: tradePreferences.tradeDirection || "both",
-      maxDailyLoss: Number(riskSettings.maxDailyLoss || 5.0),
-      maxOverallLoss: Number(riskSettings.maxOverallLoss || 10.0),
+      maxDailyLoss: Number(riskSettings.maxDailyLoss ?? 5.0),
+      maxOverallLoss: Number(riskSettings.maxOverallLoss ?? 10.0),
     };
 
     const { data, error } = await supabase
       .from("subscriber_accounts")
       .insert({
-        label: broker ? `${broker} (${login})` : `${server} (${login})`,
-        login,
+        label: cleanBroker ? `${cleanBroker} (${cleanLogin})` : `${cleanServer} (${cleanLogin})`,
+        login: cleanLogin,
         encrypted_password,
-        server,
+        server: cleanServer,
         is_copying: Boolean(body.isCopying),
         risk_mode: riskMode,
         risk_value: riskValue,
@@ -305,25 +315,34 @@ export default async function handler(req, res) {
       return res.status(500).json({ success: false, message: error.message });
     }
 
+    const balance = Number(data.balance || 0);
+    const equity = Number(data.equity || 0);
+
     return res.status(201).json({
       success: true,
       data: {
+        isAdmin: false,
         accountId: data.id,
+        metaAccountId: data.id,
         id: data.id,
-        broker,
+        broker: cleanBroker,
         server: data.server,
         accountNumber: data.login,
-        balance: Number(data.balance || 0),
-        equity: Number(data.equity || 0),
+        balance,
+        equity,
         margin: 0,
-        freeMargin: Number(data.equity || 0),
-        totalPnL: 0,
+        freeMargin: equity,
+        totalPnL: Number((equity - balance).toFixed(2)),
         isConnected: data.status === "CONNECTED",
         isValidating: data.status === "CONNECTING",
+        statusMessage: data.status === "CONNECTED" ? null : "Validating / Deploying on VPS",
         account: data,
       },
     });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    console.error("connect-mt5 error:", err);
+    return res
+      .status(500)
+      .json({ success: false, message: err?.message || "Connection error." });
   }
 }

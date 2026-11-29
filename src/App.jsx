@@ -10,16 +10,15 @@ import NotificationToast from './components/shared/NotificationToast';
 function MainContent() {
   const { isOnboarded, isAdmin, state, setToastMessage } = useCopyTrading();
 
-  const renderActiveView = () => {
-    if (isAdmin) {
-      return <AdminDashboard />;
-    }
-    return !isOnboarded ? <LandingPage /> : <SubscriberDashboard />;
-  };
-
   return (
     <main className="flex-1 w-full bg-white">
-      {renderActiveView()}
+      {isAdmin ? (
+        <AdminDashboard />
+      ) : !isOnboarded ? (
+        <LandingPage />
+      ) : (
+        <SubscriberDashboard />
+      )}
       <OnboardingModal />
       <NotificationToast
         message={state.toastMessage}

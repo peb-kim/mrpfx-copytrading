@@ -1,70 +1,98 @@
 import { getSupabaseAdmin } from "./_lib/supabaseAdmin.js";
 
 export default async function handler(req, res) {
-  if (req.method !== "PATCH" && req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
+  if (req.method !== "POST") {
+    return res.status(405).json({ success: false, message: "Method not allowed." });
   }
 
   try {
-    const {
-      id,
-      isCopying,
-      is_copying,
-      riskMode,
-      risk_mode,
-      riskValue,
-      risk_value,
-      symbolMap,
-      symbol_map,
-      label,
-    } = req.body || {};
+    const body = req.body || {};
+    const accountId = body.accountId || body.metaAccountId;
+    const accountNumber = body.accountNumber;
 
-    if (!id) {
-      return res.status(400).json({ error: "Subscriber account id is required" });
-    }
-
-    const updates = {};
-    const resolvedCopying = isCopying ?? is_copying;
-    const resolvedRiskMode = riskMode ?? risk_mode;
-    const resolvedRiskValue = riskValue ?? risk_value;
-    const resolvedSymbolMap = symbolMap ?? symbol_map;
-
-    if (typeof resolvedCopying === "boolean") {
-      updates.is_copying = resolvedCopying;
-    }
-    if (typeof resolvedRiskMode === "string" && resolvedRiskMode.trim()) {
-      updates.risk_mode = resolvedRiskMode.trim();
-    }
-    if (resolvedRiskValue !== undefined && !Number.isNaN(Number(resolvedRiskValue))) {
-      updates.risk_value = Number(resolvedRiskValue);
-    }
-    if (typeof resolvedSymbolMap === "object" && resolvedSymbolMap !== null) {
-      updates.symbol_map = resolvedSymbolMap;
-    }
-    if (typeof label === "string") {
-      updates.label = label.trim();
-    }
-
-    if (Object.keys(updates).length === 0) {
-      return res.status(400).json({ error: "No valid settings fields provided" });
+    if (!accountId && !accountNumber) {
+      return res.status(400).json({ success: false, message: "Account identifier is required." });
     }
 
     const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from("subscriber_accounts")
-      .update(updates)
-      .eq("id", id)
-      .select(
-        "id, user_id, label, login, server, is_copying, risk_mode, risk_value, symbol_map, terminal_slot, status, balance, equity, last_error, updated_at"
-      )
-      .single();
 
-    if (error) {
-      return res.status(400).json({ error: error.message });
+    let lookupQuery = supabase
+      .from("subscriber_accounts")
+      .select("id, is_copying, risk_mode, risk_value, symbol_map");
+
+    lookupQuery = accountId
+      ? lookupQuery.eq("id", accountId)
+      : lookupQuery.eq("login", String(accountNumber).trim());
+
+    const { data: existing, error: lookupError } = await lookupQuery.maybeSingle();
+    if (lookupError) {
+      return res.status(500).json({ success: false, message: lookupError.message });
+    }
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "Subscriber account not found." });
     }
 
-    return res.status(200).json({ account: data });
+    const patch = {};
+
+    if (body.action === "start_copying") {
+      patch.is_copying = true;
+    } else if (body.action === "stop_copying") {
+      patch.is_copying = false;
+    } else if (typeof body.isCopying === "boolean") {
+      patch.is_copying = body.isCopying;
+    }
+
+    if (body.riskSettings) {
+      const mode = body.riskSettings.mode || existing.risk_mode || "equity_percent";
+      patch.risk_mode = mode;
+      patch.risk_value =
+        mode === "fixed_lot"
+          ? Number(body.riskSettings.fixedLotSize ?? existing.risk_value ?? 0.1)
+          : Number(body.riskSettings.riskPerTrade ?? existing.risk_value ?? 1.5);
+    }
+
+    const currentSymbolMap =
+      existing.symbol_map && typeof existing.symbol_map === "object"
+        ? existing.symbol_map
+        : {};
+
+    const nextSymbolMap = {
+      ...currentSymbolMap,
+      ...(body.riskSettings?.maxDailyLoss != null
+        ? { maxDailyLoss: Number(body.riskSettings.maxDailyLoss) }
+        : {}),
+      ...(body.riskSettings?.maxOverallLoss != null
+        ? { maxOverallLoss: Number(body.riskSettings.maxOverallLoss) }
+        : {}),
+      ...(body.tradePreferences?.allowedSymbols
+        ? { allowedSymbols: body.tradePreferences.allowedSymbols }
+        : {}),
+      ...(body.tradePreferences?.tradeDirection
+        ? { tradeDirection: body.tradePreferences.tradeDirection }
+        : {}),
+    };
+
+    patch.symbol_map = nextSymbolMap;
+
+    const { data: updated, error: updateError } = await supabase
+      .from("subscriber_accounts")
+      .update(patch)
+      .eq("id", existing.id)
+      .select("id, login, is_copying, risk_mode, risk_value, symbol_map, status, updated_at")
+      .single();
+
+    if (updateError) {
+      return res.status(500).json({ success: false, message: updateError.message });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: updated,
+    });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    console.error("update-settings error:", err);
+    return res
+      .status(500)
+      .json({ success: false, message: err?.message || "Failed to update settings." });
   }
 }
