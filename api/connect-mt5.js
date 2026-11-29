@@ -1,11 +1,21 @@
 import { encryptSecret } from "./_lib/crypto.js";
 import { getSupabaseAdmin } from "./_lib/supabaseAdmin.js";
 
+function getExpectedAdminConfig() {
+  const adminLogin = String(process.env.ADMIN_LOGIN_ID || "5565").trim();
+  const adminPassword = String(process.env.ADMIN_ACCESS_PASSWORD || "550003").trim();
+  const adminSessionKey = String(
+    process.env.ADMIN_SESSION_KEY || process.env.ADMIN_ACCESS_PASSWORD || "550003"
+  ).trim();
+
+  return { adminLogin, adminPassword, adminSessionKey };
+}
+
 function checkAdminAuth(req) {
-  const expectedKey = process.env.ADMIN_SESSION_KEY || process.env.ADMIN_ACCESS_PASSWORD;
-  if (!expectedKey) return false;
-  const provided = req.headers["x-admin-key"];
-  return Boolean(provided && String(provided).trim() === String(expectedKey).trim());
+  const { adminSessionKey, adminPassword } = getExpectedAdminConfig();
+  const provided = String(req.headers["x-admin-key"] || "").trim();
+  if (!provided) return false;
+  return provided === adminSessionKey || provided === adminPassword;
 }
 
 export default async function handler(req, res) {
@@ -17,34 +27,27 @@ export default async function handler(req, res) {
     const body = req.body || {};
     const { action } = body;
 
-    // 1. Unified Admin Login Check (runs BEFORE touching Supabase)
-    const adminPassword = process.env.ADMIN_ACCESS_PASSWORD;
-    const adminLogin = process.env.ADMIN_LOGIN_ID || "5565";
+    // 1. Admin Login Check (executes FIRST, independent of Supabase)
+    const { adminLogin, adminPassword, adminSessionKey } = getExpectedAdminConfig();
     const submittedLogin = String(body.accountNumber || body.login || "").trim();
     const submittedPassword = String(body.password || "").trim();
 
-    if (
-      !action &&
-      adminPassword &&
-      submittedPassword === String(adminPassword).trim() &&
-      (!submittedLogin || submittedLogin === String(adminLogin).trim())
-    ) {
-      const adminKey = process.env.ADMIN_SESSION_KEY || adminPassword;
+    if (!action && submittedLogin === adminLogin && submittedPassword === adminPassword) {
       return res.status(200).json({
         success: true,
         data: {
           isAdmin: true,
-          adminKey,
+          adminKey: adminSessionKey,
           defaultAccountNumber: "",
-          defaultServer: body.server || "Deriv-Demo",
-          defaultBroker: body.broker || "Deriv",
+          defaultServer: String(body.server || "Deriv-Demo").trim(),
+          defaultBroker: String(body.broker || "Deriv").trim(),
         },
       });
     }
 
     const supabase = getSupabaseAdmin();
 
-    // 2. Admin Dashboard Overview (Master details, Master trades, Connected Subscribers)
+    // 2. Admin Overview (Master metrics, Master trade history, Connected Subscribers)
     if (action === "admin_overview") {
       if (!checkAdminAuth(req)) {
         return res.status(401).json({ success: false, message: "Unauthorized admin session." });
@@ -163,7 +166,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // 3. Admin Setup / Replace Master Account
+    // 3. Admin Add / Update Master Account
     if (action === "setup_master" || body.role === "master") {
       if (action === "setup_master" && !checkAdminAuth(req)) {
         return res.status(401).json({ success: false, message: "Unauthorized admin session." });
@@ -223,7 +226,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // 4. Admin Delete Account / Disconnect Subscriber
+    // 4. Admin Remove Master or Subscriber Account
     if (action === "delete_account" || action === "delete_subscriber" || action === "delete_strategy") {
       if (!checkAdminAuth(req)) {
         return res.status(401).json({ success: false, message: "Unauthorized admin session." });
