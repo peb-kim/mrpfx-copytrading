@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   ShieldCheck,
   RefreshCw,
@@ -19,6 +19,76 @@ import {
 } from 'lucide-react';
 import { useCopyTrading } from '../../context/CopyTradingContext';
 
+function normalizeMasterTrades(rawTrades = [], masterSinceMs = null) {
+  const chronological = [...rawTrades].reverse();
+  const byTicket = new Map();
+
+  for (const trade of chronological) {
+    if (!trade) continue;
+    const rawTs = trade.timestamp || trade.created_at;
+    const tsMs = rawTs ? new Date(rawTs).getTime() : 0;
+
+    if (masterSinceMs && tsMs && tsMs < masterSinceMs) {
+      continue;
+    }
+
+    const action = String(trade.action || trade.status || '').toUpperCase();
+    if (action === 'ERROR') continue;
+
+    const ticketKey =
+      trade.master_ticket != null
+        ? String(trade.master_ticket)
+        : trade.ticket != null
+          ? String(trade.ticket)
+          : String(trade.id);
+
+    const existing = byTicket.get(ticketKey) || {
+      id: trade.id,
+      ticket: trade.master_ticket ?? trade.ticket ?? trade.id,
+      symbol: trade.mapped_symbol || trade.symbol || '',
+      type: String(trade.side || trade.type || 'BUY').toUpperCase(),
+      lots: Number(trade.lots ?? trade.volume ?? 0),
+      openPrice: Number(trade.openPrice ?? trade.open_price ?? 0),
+      closePrice:
+        trade.closePrice != null || trade.close_price != null
+          ? Number(trade.closePrice ?? trade.close_price)
+          : null,
+      profit: Number(trade.profit ?? 0),
+      status: 'RUNNING',
+      timestamp: rawTs || new Date().toISOString(),
+    };
+
+    existing.id = trade.id ?? existing.id;
+    existing.symbol = trade.mapped_symbol || trade.symbol || existing.symbol;
+    existing.type = String(trade.side || trade.type || existing.type || 'BUY').toUpperCase();
+    existing.lots = Number(trade.lots ?? trade.volume ?? existing.lots ?? 0);
+
+    if (Number(trade.openPrice ?? trade.open_price ?? 0) > 0) {
+      existing.openPrice = Number(trade.openPrice ?? trade.open_price);
+    }
+    if (Number(trade.closePrice ?? trade.close_price ?? 0) > 0) {
+      existing.closePrice = Number(trade.closePrice ?? trade.close_price);
+    }
+    if (trade.profit != null && (action === 'CLOSE' || action === 'CLOSED' || Number(trade.profit) !== 0)) {
+      existing.profit = Number(trade.profit);
+    }
+
+    existing.timestamp = rawTs || existing.timestamp;
+
+    if (action === 'CLOSE' || action === 'CLOSED') {
+      existing.status = 'CLOSED';
+    } else if (action === 'OPEN' || action === 'RUNNING') {
+      existing.status = 'RUNNING';
+    }
+
+    byTicket.set(ticketKey, existing);
+  }
+
+  return Array.from(byTicket.values()).sort(
+    (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+  );
+}
+
 export default function AdminDashboard() {
   const ctx = useCopyTrading();
   const isAdmin = Boolean(ctx?.isAdmin);
@@ -35,6 +105,7 @@ export default function AdminDashboard() {
   const didInitialFetch = useRef(false);
 
   const [dateFilter, setDateFilter] = useState('all'); // 'all' | 'today' | 'week' | 'month' | 'day'
+  const [positionFilter, setPositionFilter] = useState('all'); // 'all' | 'RUNNING' | 'CLOSED'
   const [selectedDay, setSelectedDay] = useState('');
 
   const [masterForm, setMasterForm] = useState({
@@ -78,6 +149,67 @@ export default function AdminDashboard() {
     didInitialFetch.current = true;
     loadOverview();
   }, [isAdmin, loadOverview]);
+
+  const masterSinceMs = useMemo(() => {
+    const rawSince =
+      masterAccount?.connectedAt ||
+      masterAccount?.connected_at ||
+      masterAccount?.created_at ||
+      masterAccount?.createdAt ||
+      null;
+    if (!rawSince) return null;
+    const parsed = new Date(rawSince).getTime();
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }, [masterAccount]);
+
+  const postConnectTrades = useMemo(
+    () => normalizeMasterTrades(masterTrades, masterSinceMs),
+    [masterTrades, masterSinceMs]
+  );
+
+  const runningCount = postConnectTrades.filter(
+    (t) => String(t?.status || '').toUpperCase() === 'RUNNING'
+  ).length;
+  const closedCount = postConnectTrades.filter(
+    (t) => String(t?.status || '').toUpperCase() === 'CLOSED'
+  ).length;
+
+  const filteredTrades = useMemo(() => {
+    return postConnectTrades.filter((trade) => {
+      if (!trade || !trade.timestamp) return false;
+
+      const status = String(trade.status || 'RUNNING').toUpperCase();
+      if (positionFilter !== 'all' && status !== positionFilter) {
+        return false;
+      }
+
+      if (dateFilter === 'all') return true;
+
+      const tradeDate = new Date(trade.timestamp);
+      const now = new Date();
+
+      if (dateFilter === 'today') {
+        return tradeDate.toDateString() === now.toDateString();
+      }
+      if (dateFilter === 'week') {
+        const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        return tradeDate >= oneWeekAgo;
+      }
+      if (dateFilter === 'month') {
+        return (
+          tradeDate.getMonth() === now.getMonth() &&
+          tradeDate.getFullYear() === now.getFullYear()
+        );
+      }
+      if (dateFilter === 'day' && selectedDay) {
+        const yyyy = tradeDate.getFullYear();
+        const mm = String(tradeDate.getMonth() + 1).padStart(2, '0');
+        const dd = String(tradeDate.getDate()).padStart(2, '0');
+        return `${yyyy}-${mm}-${dd}` === selectedDay;
+      }
+      return true;
+    });
+  }, [postConnectTrades, positionFilter, dateFilter, selectedDay]);
 
   if (!isAdmin) return null;
 
@@ -135,39 +267,13 @@ export default function AdminDashboard() {
     }
   };
 
-  const filteredTrades = masterTrades.filter((trade) => {
-    if (!trade || !trade.timestamp) return false;
-    if (dateFilter === 'all') return true;
-
-    const tradeDate = new Date(trade.timestamp);
-    const now = new Date();
-
-    if (dateFilter === 'today') {
-      return tradeDate.toDateString() === now.toDateString();
-    }
-    if (dateFilter === 'week') {
-      const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      return tradeDate >= oneWeekAgo;
-    }
-    if (dateFilter === 'month') {
-      return (
-        tradeDate.getMonth() === now.getMonth() &&
-        tradeDate.getFullYear() === now.getFullYear()
-      );
-    }
-    if (dateFilter === 'day' && selectedDay) {
-      const yyyy = tradeDate.getFullYear();
-      const mm = String(tradeDate.getMonth() + 1).padStart(2, '0');
-      const dd = String(tradeDate.getDate()).padStart(2, '0');
-      return `${yyyy}-${mm}-${dd}` === selectedDay;
-    }
-    return true;
-  });
-
   const totalTradesCount = filteredTrades.length;
   const totalTradesPnL = filteredTrades.reduce((sum, t) => sum + Number(t.profit || 0), 0);
   const displayedPnL =
-    dateFilter === 'all' && masterAccount && Number(masterAccount.totalPnL || 0) !== 0
+    dateFilter === 'all' &&
+    positionFilter === 'all' &&
+    masterAccount &&
+    Number(masterAccount.totalPnL || 0) !== 0
       ? Number(masterAccount.totalPnL)
       : totalTradesPnL;
 
@@ -192,7 +298,7 @@ export default function AdminDashboard() {
               </span>
             </div>
             <p className="text-xs text-slate-300 mt-0.5">
-              Master account details, trade performance, and connected accounts.
+              Master account details, post-connection trade performance, and connected accounts.
             </p>
           </div>
         </div>
@@ -435,21 +541,50 @@ export default function AdminDashboard() {
         </button>
       </form>
 
-      {/* Master Trade History with Date / Day Filter */}
+      {/* Master Trade History with Running/Closed & Date / Day Filter */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <History className="w-4 h-4 text-[#000066]" />
             <h2 className="text-sm font-extrabold text-[#000066] uppercase tracking-wider">
               Master Trade History
             </h2>
-            <span className="text-xs font-bold text-slate-500">
-              ({totalTradesCount} trades ·{' '}
-              <span className={totalTradesPnL >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                {totalTradesPnL >= 0 ? '+' : '-'}${Math.abs(totalTradesPnL).toFixed(2)}
-              </span>
-              )
-            </span>
+
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[11px] font-bold text-slate-600">
+              <button
+                type="button"
+                onClick={() => setPositionFilter('all')}
+                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                  positionFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'hover:text-slate-900'
+                }`}
+              >
+                All ({postConnectTrades.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPositionFilter('RUNNING')}
+                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                  positionFilter === 'RUNNING'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'hover:text-slate-900'
+                }`}
+              >
+                Running ({runningCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPositionFilter('CLOSED')}
+                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                  positionFilter === 'CLOSED'
+                    ? 'bg-slate-800 text-white shadow-xs'
+                    : 'hover:text-slate-900'
+                }`}
+              >
+                Closed ({closedCount})
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -511,13 +646,14 @@ export default function AdminDashboard() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[560px]">
+          <table className="w-full text-left border-collapse min-w-[640px]">
             <thead>
               <tr className="border-b border-slate-100 text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
                 <th className="py-2 px-2">Ticket</th>
                 <th className="py-2 px-2">Date / Time</th>
                 <th className="py-2 px-2">Symbol</th>
                 <th className="py-2 px-2">Type</th>
+                <th className="py-2 px-2">State</th>
                 <th className="py-2 px-2">Lots</th>
                 <th className="py-2 px-2">Open Price</th>
                 <th className="py-2 px-2 text-right">Profit ($)</th>
@@ -525,49 +661,64 @@ export default function AdminDashboard() {
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
               {filteredTrades.length > 0 ? (
-                filteredTrades.map((trade, idx) => (
-                  <tr key={`${trade.id}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-2.5 px-2 text-slate-400 font-mono text-[11px]">
-                      {trade.ticket}
-                    </td>
-                    <td className="py-2.5 px-2 text-slate-500 text-[11px]">
-                      {new Date(trade.timestamp).toLocaleString()}
-                    </td>
-                    <td className="py-2.5 px-2 text-slate-900 font-black">{trade.symbol}</td>
-                    <td className="py-2.5 px-2">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
-                          String(trade.type).toUpperCase() === 'BUY'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'bg-rose-50 text-rose-700'
+                filteredTrades.map((trade, idx) => {
+                  const isRunning = String(trade.status || '').toUpperCase() === 'RUNNING';
+                  return (
+                    <tr key={`${trade.id}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="py-2.5 px-2 text-slate-400 font-mono text-[11px]">
+                        {trade.ticket}
+                      </td>
+                      <td className="py-2.5 px-2 text-slate-500 text-[11px]">
+                        {new Date(trade.timestamp).toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-2 text-slate-900 font-black">{trade.symbol}</td>
+                      <td className="py-2.5 px-2">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
+                            String(trade.type).toUpperCase() === 'BUY'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {String(trade.type).toUpperCase() === 'BUY' ? (
+                            <TrendingUp className="w-3 h-3" />
+                          ) : (
+                            <TrendingDown className="w-3 h-3" />
+                          )}
+                          {String(trade.type).toUpperCase()}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2">
+                        {isRunning ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                            Running
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-black bg-slate-100 text-slate-600">
+                            Closed
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2 font-mono">{Number(trade.lots || 0).toFixed(2)}</td>
+                      <td className="py-2.5 px-2 font-mono text-slate-600">
+                        {Number(trade.openPrice || 0).toFixed(2)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-2 text-right font-black font-mono ${
+                          Number(trade.profit || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
                         }`}
                       >
-                        {String(trade.type).toUpperCase() === 'BUY' ? (
-                          <TrendingUp className="w-3 h-3" />
-                        ) : (
-                          <TrendingDown className="w-3 h-3" />
-                        )}
-                        {String(trade.type).toUpperCase()}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-2 font-mono">{Number(trade.lots || 0).toFixed(2)}</td>
-                    <td className="py-2.5 px-2 font-mono text-slate-600">
-                      {Number(trade.openPrice || 0).toFixed(2)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2 text-right font-black font-mono ${
-                        Number(trade.profit || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                      }`}
-                    >
-                      {Number(trade.profit || 0) >= 0
-                        ? `+${Number(trade.profit || 0).toFixed(2)}`
-                        : Number(trade.profit || 0).toFixed(2)}
-                    </td>
-                  </tr>
-                ))
+                        {Number(trade.profit || 0) >= 0
+                          ? `+${Number(trade.profit || 0).toFixed(2)}`
+                          : Number(trade.profit || 0).toFixed(2)}
+                      </td>
+                    </tr>
+                  );
+                })
               ) : (
                 <tr>
-                  <td colSpan="7" className="py-8 text-center text-xs text-slate-400 font-medium">
+                  <td colSpan="8" className="py-8 text-center text-xs text-slate-400 font-medium">
                     No Master trades for the selected filter.
                   </td>
                 </tr>
