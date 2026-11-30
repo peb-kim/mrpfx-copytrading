@@ -21,7 +21,14 @@ function buildSubscriberTradeHistory(rawEvents = []) {
     if (ev.master_ticket == null) continue;
 
     const key = String(ev.master_ticket);
-    const existing = byTicket.get(key) || {
+    const existing = byTicket.get(key);
+
+    // Only include trades that were opened/mirrored (ignore orphan CLOSE/MODIFY rows)
+    if (action !== "OPEN" && !existing) {
+      continue;
+    }
+
+    const row = existing || {
       id: ev.id,
       ticket: ev.master_ticket,
       masterTicket: ev.master_ticket,
@@ -37,32 +44,32 @@ function buildSubscriberTradeHistory(rawEvents = []) {
       timestamp: ev.created_at,
     };
 
-    existing.id = ev.id;
-    existing.symbol = ev.mapped_symbol || ev.symbol || existing.symbol;
-    existing.type = String(ev.side || existing.type || "BUY").toUpperCase();
-    existing.lots = Number(ev.volume ?? existing.lots ?? 0);
-    existing.volume = existing.lots;
+    row.id = ev.id;
+    row.symbol = ev.mapped_symbol || ev.symbol || row.symbol;
+    row.type = String(ev.side || row.type || "BUY").toUpperCase();
+    row.lots = Number(ev.volume ?? row.lots ?? 0);
+    row.volume = row.lots;
 
     if (ev.open_price != null && Number(ev.open_price) > 0) {
-      existing.openPrice = Number(ev.open_price);
+      row.openPrice = Number(ev.open_price);
     }
     if (ev.close_price != null && Number(ev.close_price) > 0) {
-      existing.closePrice = Number(ev.close_price);
+      row.closePrice = Number(ev.close_price);
     }
-    if (ev.profit != null) {
-      existing.profit = Number(ev.profit);
+    if (ev.profit != null && action !== "MODIFY") {
+      row.profit = Number(ev.profit);
     }
 
-    existing.detail = ev.detail || existing.detail;
-    existing.timestamp = ev.created_at || existing.timestamp;
+    row.detail = ev.detail || row.detail;
+    row.timestamp = ev.created_at || row.timestamp;
 
     if (action === "OPEN") {
-      existing.status = "RUNNING";
+      row.status = "RUNNING";
     } else if (action === "CLOSE") {
-      existing.status = "CLOSED";
+      row.status = "CLOSED";
     }
 
-    byTicket.set(key, existing);
+    byTicket.set(key, row);
   }
 
   return Array.from(byTicket.values()).sort(
@@ -120,7 +127,7 @@ export default async function handler(req, res) {
         "id, subscriber_id, account_role, master_ticket, symbol, mapped_symbol, side, volume, open_price, close_price, profit, action, detail, created_at"
       )
       .order("created_at", { ascending: false })
-      .limit(200);
+      .limit(500);
 
     if (accountId || accountNumber) {
       if (!matchedSub?.id) {
@@ -152,7 +159,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       master: master || null,
       subscribers: subscribers || [],
-      events: events || [],
+      events: subscriberEvents,
       tradeHistory,
     });
   } catch (err) {
