@@ -176,18 +176,26 @@ export async function pollMT5Metrics({ accountNumber, metaAccountId, accountId }
 
     const tradeHistory = (Array.isArray(data?.events) ? data.events : [])
       .filter((ev) => !ev.subscriber_id || ev.subscriber_id === sub.id)
-      .map((ev, idx) => ({
-        id: ev.master_ticket || ev.id || `ev-${idx}`,
-        ticket: ev.master_ticket || ev.id || `ev-${idx}`,
-        symbol: ev.mapped_symbol || ev.symbol || '',
-        type: ev.side || '',
-        lots: Number(ev.volume ?? 0),
-        volume: Number(ev.volume ?? 0),
-        openPrice: Number(ev.open_price ?? 0),
-        closePrice: ev.close_price != null ? Number(ev.close_price) : 0,
-        profit: Number(ev.profit ?? 0),
-        timestamp: ev.created_at || '',
-      }));
+      .map((ev, idx) => {
+        const action = String(ev.action || '').trim().toUpperCase();
+        const isClosed = action === 'CLOSE' || action === 'CLOSED';
+        return {
+          id: ev.master_ticket || ev.id || `ev-${idx}`,
+          ticket: ev.master_ticket || ev.id || `ev-${idx}`,
+          master_ticket: ev.master_ticket ?? null,
+          symbol: ev.mapped_symbol || ev.symbol || '',
+          type: ev.side || '',
+          action,
+          status: isClosed ? 'CLOSED' : 'RUNNING',
+          lots: Number(ev.volume ?? 0),
+          volume: Number(ev.volume ?? 0),
+          openPrice: Number(ev.open_price ?? 0),
+          closePrice: ev.close_price != null ? Number(ev.close_price) : null,
+          profit: Number(ev.profit ?? 0),
+          timestamp: ev.created_at || '',
+          created_at: ev.created_at || '',
+        };
+      });
 
     return {
       success: true,
