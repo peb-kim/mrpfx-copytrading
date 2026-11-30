@@ -12,19 +12,20 @@ function getSupabaseAdmin() {
 }
 
 function buildSubscriberTradeHistory(rawEvents = []) {
-  // Group subscriber events by master_ticket (oldest -> newest) so we know whether a trade is still OPEN or CLOSED
+  // Only include trades actually copied from a Master ticket (`master_ticket` present)
   const chronological = [...rawEvents].reverse();
   const byTicket = new Map();
 
   for (const ev of chronological) {
     const action = String(ev.action || "").toUpperCase();
     if (action === "ERROR") continue;
+    if (ev.master_ticket == null) continue;
 
-    const key = ev.master_ticket != null ? String(ev.master_ticket) : String(ev.id);
+    const key = String(ev.master_ticket);
     const existing = byTicket.get(key) || {
       id: ev.id,
-      ticket: ev.master_ticket || ev.id,
-      masterTicket: ev.master_ticket || null,
+      ticket: ev.master_ticket,
+      masterTicket: ev.master_ticket,
       symbol: ev.mapped_symbol || ev.symbol,
       type: String(ev.side || "BUY").toUpperCase(),
       lots: Number(ev.volume || 0),
@@ -32,7 +33,7 @@ function buildSubscriberTradeHistory(rawEvents = []) {
       openPrice: Number(ev.open_price || 0),
       closePrice: ev.close_price != null ? Number(ev.close_price) : null,
       profit: Number(ev.profit || 0),
-      status: "RUNNING", // 'RUNNING' | 'CLOSED'
+      status: "RUNNING",
       detail: ev.detail || "",
       timestamp: ev.created_at,
     };
@@ -42,15 +43,17 @@ function buildSubscriberTradeHistory(rawEvents = []) {
     existing.type = String(ev.side || existing.type || "BUY").toUpperCase();
     existing.lots = Number(ev.volume ?? existing.lots ?? 0);
     existing.volume = existing.lots;
+
     if (ev.open_price != null && Number(ev.open_price) > 0) {
       existing.openPrice = Number(ev.open_price);
     }
     if (ev.close_price != null && Number(ev.close_price) > 0) {
       existing.closePrice = Number(ev.close_price);
     }
-    if (ev.profit != null) {
+    if (ev.profit != null && (action === "CLOSE" || Number(ev.profit) !== 0)) {
       existing.profit = Number(ev.profit);
     }
+
     existing.detail = ev.detail || existing.detail;
     existing.timestamp = ev.created_at || existing.timestamp;
 
@@ -120,7 +123,6 @@ export default async function handler(req, res) {
       .order("created_at", { ascending: false })
       .limit(200);
 
-    // If querying a specific subscriber account, strictly return ONLY that subscriber's own events
     if (accountId || accountNumber) {
       if (!matchedSub?.id) {
         return res.status(200).json({
@@ -132,7 +134,8 @@ export default async function handler(req, res) {
       }
       eventsQuery = eventsQuery
         .eq("account_role", "subscriber")
-        .eq("subscriber_id", matchedSub.id);
+        .eq("subscriber_id", matchedSub.id)
+        .not("master_ticket", "is", null);
     }
 
     const { data: events, error: eventsError } = await eventsQuery;
@@ -141,7 +144,9 @@ export default async function handler(req, res) {
     }
 
     const subscriberEvents = (events || []).filter(
-      (ev) => String(ev.account_role || "").toLowerCase() === "subscriber"
+      (ev) =>
+        String(ev.account_role || "").toLowerCase() === "subscriber" &&
+        ev.master_ticket != null
     );
     const tradeHistory = buildSubscriberTradeHistory(subscriberEvents);
 
