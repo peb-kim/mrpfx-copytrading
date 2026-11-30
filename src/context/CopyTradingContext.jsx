@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import {
   pollMT5Metrics,
   updateSubscriberSettings,
+  deleteSubscriberAccount,
   adminControlRequest,
 } from '../services/metaapi';
 
@@ -194,6 +195,30 @@ export function CopyTradingProvider({ children }) {
     });
   };
 
+  const disconnectAccount = useCallback(async () => {
+    const targetId = state.mt5Account.metaAccountId;
+    const accNum = state.mt5Account.accountNumber;
+    if (targetId || accNum) {
+      setState((prev) => ({ ...prev, isSyncing: true }));
+      try {
+        await deleteSubscriberAccount({
+          accountId: targetId,
+          metaAccountId: targetId,
+          accountNumber: accNum,
+        });
+      } catch (e) {
+        console.error('Disconnect delete error:', e);
+      }
+    }
+    sessionStorage.removeItem(SESSION_KEY);
+    setPendingRiskSettings(INITIAL_STATE.riskSettings);
+    setIsRiskDirty(false);
+    setState({
+      ...INITIAL_STATE,
+      toastMessage: 'Account disconnected and removed.',
+    });
+  }, [state.mt5Account.metaAccountId, state.mt5Account.accountNumber]);
+
   const runAdminAction = useCallback(
     async (payload) => {
       return adminControlRequest(payload, state.adminKey);
@@ -269,12 +294,39 @@ export function CopyTradingProvider({ children }) {
         details?.metaAccountId ||
         details?.accountId
     );
+    const nextRisk = details?.riskSettings
+      ? { ...INITIAL_STATE.riskSettings, ...details.riskSettings }
+      : INITIAL_STATE.riskSettings;
+    const nextPrefs = details?.tradePreferences
+      ? {
+          ...INITIAL_STATE.tradePreferences,
+          ...details.tradePreferences,
+          allowedSymbols: {
+            ...INITIAL_STATE.tradePreferences.allowedSymbols,
+            ...(details.tradePreferences.allowedSymbols || {}),
+          },
+        }
+      : INITIAL_STATE.tradePreferences;
+
+    if (details?.riskSettings) {
+      setPendingRiskSettings(nextRisk);
+      setIsRiskDirty(false);
+    }
+
     setState((prev) => ({
       ...prev,
       isAdmin: false,
       adminKey: '',
       isOnboarded: hasAccount,
-      isCopying: details?.isConnected ? prev.isCopying : false,
+      hasConfirmedRisk: details?.riskSettings ? true : prev.hasConfirmedRisk,
+      isCopying:
+        typeof details?.isCopying === 'boolean'
+          ? Boolean(details.isCopying && details?.isConnected)
+          : details?.isConnected
+          ? prev.isCopying
+          : false,
+      riskSettings: details?.riskSettings ? nextRisk : prev.riskSettings,
+      tradePreferences: details?.tradePreferences ? nextPrefs : prev.tradePreferences,
       tradeHistory: Array.isArray(details?.tradeHistory) ? details.tradeHistory : prev.tradeHistory,
       mt5Account: {
         ...prev.mt5Account,
@@ -316,7 +368,11 @@ export function CopyTradingProvider({ children }) {
 
           setState((prev) => ({
             ...prev,
-            isCopying: connected ? prev.isCopying : false,
+            isCopying: connected
+              ? typeof result.data.isCopying === 'boolean'
+                ? result.data.isCopying
+                : prev.isCopying
+              : false,
             tradeHistory: Array.isArray(result.data.tradeHistory)
               ? result.data.tradeHistory
               : prev.tradeHistory,
@@ -469,6 +525,7 @@ export function CopyTradingProvider({ children }) {
         confirmRiskSettings,
         cancelRiskChanges,
         updateTradePreferences,
+        disconnectAccount,
         runAdminAction,
         exitAdminMode,
       }}
