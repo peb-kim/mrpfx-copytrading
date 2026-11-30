@@ -4,12 +4,8 @@ import { useCopyTrading } from '../../context/CopyTradingContext';
 import { connectMT5Account } from '../../services/metaapi';
 
 const COMMON_BROKERS = [
-  'Exness',
-  'IC Markets',
   'Deriv',
-  'XM',
-  'FPMarkets',
-  'Pepperstone',
+  'Exness',
   'Other',
 ];
 
@@ -26,7 +22,7 @@ export default function OnboardingModal() {
   } = useCopyTrading();
 
   const [formData, setFormData] = useState({
-    broker: 'Exness',
+    broker: 'Deriv',
     customBroker: '',
     server: '',
     accountNumber: '',
@@ -42,7 +38,8 @@ export default function OnboardingModal() {
   const handleConnect = async () => {
     setErrorMessage('');
 
-    const activeBroker = formData.broker === 'Other' ? formData.customBroker : formData.broker;
+    const activeBroker =
+      formData.broker === 'Other' ? formData.customBroker.trim() : formData.broker;
     if (!activeBroker || !formData.server || !formData.accountNumber || !formData.password) {
       setErrorMessage('Please fill in all required fields.');
       return;
@@ -240,7 +237,7 @@ export default function OnboardingModal() {
                   type="text"
                   value={formData.server}
                   onChange={(e) => setFormData({ ...formData, server: e.target.value })}
-                  placeholder="e.g. Exness-MT5Real"
+                  placeholder="e.g. Deriv-Demo or Exness-MT5Real"
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-[#000066]"
                 />
               </div>
