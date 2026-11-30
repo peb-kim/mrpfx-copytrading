@@ -153,7 +153,7 @@ export default function ConnectedAccountCard() {
             </span>
           ) : (
             <span className="flex items-center gap-1.5 text-amber-800 font-extrabold bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg shrink-0">
-              <Clock className="w-3.5 h-3.5 animate-pulse" /> Validating / Deploying
+              <Clock className="w-3.5 h-3.5 animate-pulse" /> Validating....
             </span>
           )}
         </div>
