@@ -11,6 +11,63 @@ function getSupabaseAdmin() {
   });
 }
 
+function buildSubscriberTradeHistory(rawEvents = []) {
+  // Group subscriber events by master_ticket (oldest -> newest) so we know whether a trade is still OPEN or CLOSED
+  const chronological = [...rawEvents].reverse();
+  const byTicket = new Map();
+
+  for (const ev of chronological) {
+    const action = String(ev.action || "").toUpperCase();
+    if (action === "ERROR") continue;
+
+    const key = ev.master_ticket != null ? String(ev.master_ticket) : String(ev.id);
+    const existing = byTicket.get(key) || {
+      id: ev.id,
+      ticket: ev.master_ticket || ev.id,
+      masterTicket: ev.master_ticket || null,
+      symbol: ev.mapped_symbol || ev.symbol,
+      type: String(ev.side || "BUY").toUpperCase(),
+      lots: Number(ev.volume || 0),
+      volume: Number(ev.volume || 0),
+      openPrice: Number(ev.open_price || 0),
+      closePrice: ev.close_price != null ? Number(ev.close_price) : null,
+      profit: Number(ev.profit || 0),
+      status: "RUNNING", // 'RUNNING' | 'CLOSED'
+      detail: ev.detail || "",
+      timestamp: ev.created_at,
+    };
+
+    existing.id = ev.id;
+    existing.symbol = ev.mapped_symbol || ev.symbol || existing.symbol;
+    existing.type = String(ev.side || existing.type || "BUY").toUpperCase();
+    existing.lots = Number(ev.volume ?? existing.lots ?? 0);
+    existing.volume = existing.lots;
+    if (ev.open_price != null && Number(ev.open_price) > 0) {
+      existing.openPrice = Number(ev.open_price);
+    }
+    if (ev.close_price != null && Number(ev.close_price) > 0) {
+      existing.closePrice = Number(ev.close_price);
+    }
+    if (ev.profit != null) {
+      existing.profit = Number(ev.profit);
+    }
+    existing.detail = ev.detail || existing.detail;
+    existing.timestamp = ev.created_at || existing.timestamp;
+
+    if (action === "OPEN") {
+      existing.status = "RUNNING";
+    } else if (action === "CLOSE") {
+      existing.status = "CLOSED";
+    }
+
+    byTicket.set(key, existing);
+  }
+
+  return Array.from(byTicket.values()).sort(
+    (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+  );
+}
+
 export default async function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -52,7 +109,10 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: subError.message });
     }
 
-    const { data: events, error: eventsError } = await supabase
+    const matchedSub =
+      subscribers && subscribers.length > 0 ? subscribers[0] : null;
+
+    let eventsQuery = supabase
       .from("trade_events")
       .select(
         "id, subscriber_id, account_role, master_ticket, symbol, mapped_symbol, side, volume, open_price, close_price, profit, action, detail, created_at"
@@ -60,14 +120,36 @@ export default async function handler(req, res) {
       .order("created_at", { ascending: false })
       .limit(200);
 
+    // If querying a specific subscriber account, strictly return ONLY that subscriber's own events
+    if (accountId || accountNumber) {
+      if (!matchedSub?.id) {
+        return res.status(200).json({
+          master: master || null,
+          subscribers: subscribers || [],
+          events: [],
+          tradeHistory: [],
+        });
+      }
+      eventsQuery = eventsQuery
+        .eq("account_role", "subscriber")
+        .eq("subscriber_id", matchedSub.id);
+    }
+
+    const { data: events, error: eventsError } = await eventsQuery;
     if (eventsError) {
       return res.status(500).json({ error: eventsError.message });
     }
+
+    const subscriberEvents = (events || []).filter(
+      (ev) => String(ev.account_role || "").toLowerCase() === "subscriber"
+    );
+    const tradeHistory = buildSubscriberTradeHistory(subscriberEvents);
 
     return res.status(200).json({
       master: master || null,
       subscribers: subscribers || [],
       events: events || [],
+      tradeHistory,
     });
   } catch (err) {
     console.error("get-status error:", err);
