@@ -2,6 +2,13 @@ import React, { useState } from 'react';
 import { History, TrendingUp, TrendingDown, Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useCopyTrading } from '../../context/CopyTradingContext';
 
+function formatPrice(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num === 0) return '0.00';
+  if (Math.abs(num) >= 100) return num.toFixed(2);
+  return num.toFixed(5);
+}
+
 export default function TradeHistoryTable() {
   const { state } = useCopyTrading();
   const tradeHistory = state.tradeHistory || [];
@@ -12,16 +19,21 @@ export default function TradeHistoryTable() {
   const itemsPerPage = 5;
 
   const filteredTrades = tradeHistory.filter((trade) => {
-    if (!trade || !trade.timestamp) return false;
+    if (!trade) return false;
 
-    const status = String(trade.status || 'CLOSED').toUpperCase();
+    const status = String(trade.status || 'RUNNING').toUpperCase();
     if (positionFilter !== 'all' && status !== positionFilter) {
       return false;
     }
 
     if (dateFilter === 'all') return true;
 
-    const tradeDate = new Date(trade.timestamp);
+    const rawTs = trade.timestamp || trade.created_at;
+    if (!rawTs) return false;
+
+    const tradeDate = new Date(rawTs);
+    if (Number.isNaN(tradeDate.getTime())) return false;
+
     const now = new Date();
 
     if (dateFilter === 'today') {
@@ -38,14 +50,15 @@ export default function TradeHistoryTable() {
   });
 
   const runningCount = tradeHistory.filter(
-    (t) => String(t?.status || '').toUpperCase() === 'RUNNING'
+    (t) => String(t?.status || 'RUNNING').toUpperCase() === 'RUNNING'
   ).length;
   const closedCount = tradeHistory.filter(
     (t) => String(t?.status || '').toUpperCase() === 'CLOSED'
   ).length;
 
-  const totalPages = Math.ceil(filteredTrades.length / itemsPerPage) || 1;
-  const startIndex = (currentPage - 1) * itemsPerPage;
+  const totalPages = Math.max(1, Math.ceil(filteredTrades.length / itemsPerPage));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * itemsPerPage;
   const paginatedTrades = filteredTrades.slice(startIndex, startIndex + itemsPerPage);
 
   return (
@@ -138,7 +151,8 @@ export default function TradeHistoryTable() {
           <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
             {paginatedTrades.length > 0 ? (
               paginatedTrades.map((trade) => {
-                const isRunning = String(trade.status || '').toUpperCase() === 'RUNNING';
+                const isRunning = String(trade.status || 'RUNNING').toUpperCase() === 'RUNNING';
+                const profitNum = Number(trade.profit || 0);
                 return (
                   <tr key={trade.id || trade.ticket} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-2 text-slate-400 font-mono text-[11px]">{trade.ticket || trade.id}</td>
@@ -164,11 +178,11 @@ export default function TradeHistoryTable() {
                       )}
                     </td>
                     <td className="py-2.5 px-2 font-mono">{Number(trade.lots || trade.volume || 0).toFixed(2)}</td>
-                    <td className="py-2.5 px-2 font-mono text-slate-600">{Number(trade.openPrice || 0).toFixed(2)}</td>
+                    <td className="py-2.5 px-2 font-mono text-slate-600">{formatPrice(trade.openPrice ?? trade.open_price)}</td>
                     <td className={`py-2.5 px-2 text-right font-black font-mono ${
-                      Number(trade.profit || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                      profitNum >= 0 ? 'text-emerald-600' : 'text-rose-600'
                     }`}>
-                      {Number(trade.profit || 0) >= 0 ? `+${Number(trade.profit || 0).toFixed(2)}` : Number(trade.profit || 0).toFixed(2)}
+                      {profitNum >= 0 ? `+${profitNum.toFixed(2)}` : profitNum.toFixed(2)}
                     </td>
                   </tr>
                 );
@@ -191,17 +205,17 @@ export default function TradeHistoryTable() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
-            disabled={currentPage === 1}
+            onClick={() => setCurrentPage((p) => Math.max(Math.min(p, totalPages) - 1, 1))}
+            disabled={safePage === 1}
             className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
-          <span>Page {currentPage} of {totalPages}</span>
+          <span>Page {safePage} of {totalPages}</span>
           <button
             type="button"
-            onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
-            disabled={currentPage === totalPages || totalPages === 0}
+            onClick={() => setCurrentPage((p) => Math.min(Math.min(p, totalPages) + 1, totalPages))}
+            disabled={safePage === totalPages || filteredTrades.length === 0}
             className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
           >
             <ChevronRight className="w-4 h-4" />
