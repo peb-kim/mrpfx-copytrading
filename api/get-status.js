@@ -12,7 +12,6 @@ function getSupabaseAdmin() {
 }
 
 function buildSubscriberTradeHistory(rawEvents = []) {
-  // Only include trades actually copied from a Master ticket (`master_ticket` present)
   const chronological = [...rawEvents].reverse();
   const byTicket = new Map();
 
@@ -50,7 +49,7 @@ function buildSubscriberTradeHistory(rawEvents = []) {
     if (ev.close_price != null && Number(ev.close_price) > 0) {
       existing.closePrice = Number(ev.close_price);
     }
-    if (ev.profit != null && (action === "CLOSE" || Number(ev.profit) !== 0)) {
+    if (ev.profit != null) {
       existing.profit = Number(ev.profit);
     }
 
