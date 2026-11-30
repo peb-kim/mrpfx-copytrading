@@ -7,12 +7,18 @@ export default function TradeHistoryTable() {
   const tradeHistory = state.tradeHistory || [];
 
   const [dateFilter, setDateFilter] = useState('all'); // 'all' | 'today' | 'week' | 'month'
+  const [positionFilter, setPositionFilter] = useState('all'); // 'all' | 'RUNNING' | 'CLOSED'
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 5;
 
-  // Filter trade history based on selection
   const filteredTrades = tradeHistory.filter((trade) => {
     if (!trade || !trade.timestamp) return false;
+
+    const status = String(trade.status || 'CLOSED').toUpperCase();
+    if (positionFilter !== 'all' && status !== positionFilter) {
+      return false;
+    }
+
     if (dateFilter === 'all') return true;
 
     const tradeDate = new Date(trade.timestamp);
@@ -31,41 +37,82 @@ export default function TradeHistoryTable() {
     return true;
   });
 
+  const runningCount = tradeHistory.filter(
+    (t) => String(t?.status || '').toUpperCase() === 'RUNNING'
+  ).length;
+  const closedCount = tradeHistory.filter(
+    (t) => String(t?.status || '').toUpperCase() === 'CLOSED'
+  ).length;
+
   const totalPages = Math.ceil(filteredTrades.length / itemsPerPage) || 1;
   const startIndex = (currentPage - 1) * itemsPerPage;
   const paginatedTrades = filteredTrades.slice(startIndex, startIndex + itemsPerPage);
 
   return (
     <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4 w-full">
-      {/* Table Header & Date Filter Controls */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      {/* Table Header & Filter Controls */}
+      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 flex-wrap">
           <History className="w-4 h-4 text-[#000066]" />
           <h3 className="font-extrabold text-xs text-slate-900">Trade Activity</h3>
+
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[11px] font-bold text-slate-600 ml-1">
+            <button
+              type="button"
+              onClick={() => { setPositionFilter('all'); setCurrentPage(1); }}
+              className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                positionFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'
+              }`}
+            >
+              All ({tradeHistory.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => { setPositionFilter('RUNNING'); setCurrentPage(1); }}
+              className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                positionFilter === 'RUNNING' ? 'bg-emerald-600 text-white shadow-xs' : 'hover:text-slate-900'
+              }`}
+            >
+              Running ({runningCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => { setPositionFilter('CLOSED'); setCurrentPage(1); }}
+              className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                positionFilter === 'CLOSED' ? 'bg-slate-800 text-white shadow-xs' : 'hover:text-slate-900'
+              }`}
+            >
+              Closed ({closedCount})
+            </button>
+          </div>
         </div>
 
         {/* Date Filter Tabs */}
         <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[11px] font-bold text-slate-600">
           <Calendar className="w-3.5 h-3.5 ml-1 text-slate-400" />
           <button
+            type="button"
             onClick={() => { setDateFilter('all'); setCurrentPage(1); }}
             className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${dateFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'}`}
           >
             All Time
           </button>
           <button
+            type="button"
             onClick={() => { setDateFilter('today'); setCurrentPage(1); }}
             className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${dateFilter === 'today' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'}`}
           >
             Today
           </button>
           <button
+            type="button"
             onClick={() => { setDateFilter('week'); setCurrentPage(1); }}
             className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${dateFilter === 'week' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'}`}
           >
             This Week
           </button>
           <button
+            type="button"
             onClick={() => { setDateFilter('month'); setCurrentPage(1); }}
             className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${dateFilter === 'month' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'}`}
           >
@@ -76,12 +123,13 @@ export default function TradeHistoryTable() {
 
       {/* Responsive Table */}
       <div className="overflow-x-auto min-h-[180px]">
-        <table className="w-full text-left border-collapse min-w-[500px]">
+        <table className="w-full text-left border-collapse min-w-[600px]">
           <thead>
             <tr className="border-b border-slate-100 text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
               <th className="py-2 px-2">Ticket</th>
               <th className="py-2 px-2">Symbol</th>
               <th className="py-2 px-2">Type</th>
+              <th className="py-2 px-2">State</th>
               <th className="py-2 px-2">Lots</th>
               <th className="py-2 px-2">Open Price</th>
               <th className="py-2 px-2 text-right">Profit ($)</th>
@@ -89,30 +137,45 @@ export default function TradeHistoryTable() {
           </thead>
           <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
             {paginatedTrades.length > 0 ? (
-              paginatedTrades.map((trade) => (
-                <tr key={trade.id || trade.ticket} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-2.5 px-2 text-slate-400 font-mono text-[11px]">{trade.id || trade.ticket}</td>
-                  <td className="py-2.5 px-2 text-slate-900 font-black">{trade.symbol}</td>
-                  <td className="py-2.5 px-2">
-                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
-                      String(trade.type).toUpperCase() === 'BUY' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+              paginatedTrades.map((trade) => {
+                const isRunning = String(trade.status || '').toUpperCase() === 'RUNNING';
+                return (
+                  <tr key={trade.id || trade.ticket} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-2.5 px-2 text-slate-400 font-mono text-[11px]">{trade.ticket || trade.id}</td>
+                    <td className="py-2.5 px-2 text-slate-900 font-black">{trade.symbol}</td>
+                    <td className="py-2.5 px-2">
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
+                        String(trade.type).toUpperCase() === 'BUY' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                      }`}>
+                        {String(trade.type).toUpperCase() === 'BUY' ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                        {String(trade.type).toUpperCase()}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-2">
+                      {isRunning ? (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          Running
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-black bg-slate-100 text-slate-600">
+                          Closed
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-2 font-mono">{Number(trade.lots || trade.volume || 0).toFixed(2)}</td>
+                    <td className="py-2.5 px-2 font-mono text-slate-600">{Number(trade.openPrice || 0).toFixed(2)}</td>
+                    <td className={`py-2.5 px-2 text-right font-black font-mono ${
+                      Number(trade.profit || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
                     }`}>
-                      {String(trade.type).toUpperCase() === 'BUY' ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                      {String(trade.type).toUpperCase()}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-2 font-mono">{Number(trade.lots || trade.volume || 0).toFixed(2)}</td>
-                  <td className="py-2.5 px-2 font-mono text-slate-600">{Number(trade.openPrice || 0).toFixed(2)}</td>
-                  <td className={`py-2.5 px-2 text-right font-black font-mono ${
-                    Number(trade.profit || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                  }`}>
-                    {Number(trade.profit || 0) >= 0 ? `+${Number(trade.profit || 0).toFixed(2)}` : Number(trade.profit || 0).toFixed(2)}
-                  </td>
-                </tr>
-              ))
+                      {Number(trade.profit || 0) >= 0 ? `+${Number(trade.profit || 0).toFixed(2)}` : Number(trade.profit || 0).toFixed(2)}
+                    </td>
+                  </tr>
+                );
+              })
             ) : (
               <tr>
-                <td colSpan="6" className="py-8 text-center text-xs text-slate-400 font-medium">
+                <td colSpan="7" className="py-8 text-center text-xs text-slate-400 font-medium">
                   No trade activity recorded for this period.
                 </td>
               </tr>
@@ -127,6 +190,7 @@ export default function TradeHistoryTable() {
 
         <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
             disabled={currentPage === 1}
             className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
@@ -135,6 +199,7 @@ export default function TradeHistoryTable() {
           </button>
           <span>Page {currentPage} of {totalPages}</span>
           <button
+            type="button"
             onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
             disabled={currentPage === totalPages || totalPages === 0}
             className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
