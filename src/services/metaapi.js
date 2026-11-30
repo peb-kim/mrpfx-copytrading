@@ -174,28 +174,27 @@ export async function pollMT5Metrics({ accountNumber, metaAccountId, accountId }
     const isConnected = sub.status === 'CONNECTED';
     const isValidating = sub.status === 'CONNECTING';
 
-    const tradeHistory = (Array.isArray(data?.events) ? data.events : [])
-      .filter((ev) => !ev.subscriber_id || ev.subscriber_id === sub.id)
-      .map((ev, idx) => {
-        const action = String(ev.action || '').trim().toUpperCase();
-        const isClosed = action === 'CLOSE' || action === 'CLOSED';
-        return {
-          id: ev.master_ticket || ev.id || `ev-${idx}`,
-          ticket: ev.master_ticket || ev.id || `ev-${idx}`,
-          master_ticket: ev.master_ticket ?? null,
-          symbol: ev.mapped_symbol || ev.symbol || '',
-          type: ev.side || '',
-          action,
-          status: isClosed ? 'CLOSED' : 'RUNNING',
-          lots: Number(ev.volume ?? 0),
-          volume: Number(ev.volume ?? 0),
-          openPrice: Number(ev.open_price ?? 0),
-          closePrice: ev.close_price != null ? Number(ev.close_price) : null,
-          profit: Number(ev.profit ?? 0),
-          timestamp: ev.created_at || '',
-          created_at: ev.created_at || '',
-        };
-      });
+    const tradeHistory = Array.isArray(data?.tradeHistory)
+      ? data.tradeHistory.map((item, idx) => {
+          const status = String(item.status || '').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'RUNNING';
+          return {
+            id: item.id || item.ticket || `ev-${idx}`,
+            ticket: item.ticket || item.id || `ev-${idx}`,
+            master_ticket: item.masterTicket ?? item.ticket ?? null,
+            symbol: item.symbol || '',
+            type: item.type || 'BUY',
+            action: status === 'CLOSED' ? 'CLOSE' : 'OPEN',
+            status,
+            lots: Number(item.lots ?? item.volume ?? 0),
+            volume: Number(item.volume ?? item.lots ?? 0),
+            openPrice: Number(item.openPrice ?? 0),
+            closePrice: item.closePrice != null ? Number(item.closePrice) : null,
+            profit: Number(item.profit ?? 0),
+            timestamp: item.timestamp || '',
+            created_at: item.timestamp || '',
+          };
+        })
+      : [];
 
     return {
       success: true,
