@@ -10,17 +10,22 @@ function formatPrice(val) {
 }
 
 function normalizeTradeState(trade) {
-  const explicitStatus = String(trade?.status || '').trim().toUpperCase();
-  if (explicitStatus === 'CLOSED' || trade?.closed_at || trade?.close_time) {
-    return 'CLOSED';
-  }
   const action = String(trade?.action || '').trim().toUpperCase();
   if (action === 'CLOSE' || action === 'CLOSED') {
     return 'CLOSED';
   }
-  if (explicitStatus === 'RUNNING' || explicitStatus === 'OPEN' || action === 'OPEN' || action === 'MODIFY') {
+  if (action === 'OPEN' || action === 'MODIFY') {
     return 'RUNNING';
   }
+
+  const explicitStatus = String(trade?.status || '').trim().toUpperCase();
+  if (explicitStatus === 'CLOSED' || trade?.closed_at || trade?.close_time) {
+    return 'CLOSED';
+  }
+  if (explicitStatus === 'RUNNING' || explicitStatus === 'OPEN') {
+    return 'RUNNING';
+  }
+
   return 'CLOSED';
 }
 
@@ -28,26 +33,47 @@ export default function TradeHistoryTable() {
   const { state } = useCopyTrading();
   const rawHistory = Array.isArray(state.tradeHistory) ? state.tradeHistory : [];
 
-  // Collapse duplicate rows for the same ticket/trade so a closed trade never remains under Running
   const tradeHistory = (() => {
-    const byKey = new Map();
-    for (const item of rawHistory) {
-      if (!item) continue;
-      const key = item.ticket ?? item.master_ticket ?? item.id;
-      const normalizedState = normalizeTradeState(item);
-      const enriched = { ...item, _resolvedState: normalizedState };
+    const ordered = [...rawHistory]
+      .filter(Boolean)
+      .map((item, index) => ({ item, index }))
+      .sort((a, b) => {
+        const ta = Date.parse(a.item?.timestamp || a.item?.created_at || '') || 0;
+        const tb = Date.parse(b.item?.timestamp || b.item?.created_at || '') || 0;
+        if (ta !== tb) return ta - tb;
+        return a.index - b.index;
+      })
+      .map(({ item }) => item);
 
-      if (!key) {
+    const byKey = new Map();
+    for (const item of ordered) {
+      const key = item.master_ticket ?? item.ticket ?? item.id;
+      const resolvedState = normalizeTradeState(item);
+      const enriched = {
+        ...item,
+        profit: resolvedState === 'CLOSED'
+          ? Number(item.profit ?? 0)
+          : Number(item.profit ?? 0),
+        _resolvedState: resolvedState,
+      };
+
+      if (key === null || key === undefined || key === '') {
         byKey.set(Symbol(), enriched);
         continue;
       }
+
       const existing = byKey.get(key);
       if (!existing) {
         byKey.set(key, enriched);
-      } else if (existing._resolvedState === 'CLOSED' && normalizedState === 'RUNNING') {
-        // Keep CLOSED if already closed
+      } else if (existing._resolvedState === 'CLOSED' && resolvedState === 'RUNNING') {
+        // Already closed in a later event; do not revert back to RUNNING
       } else {
-        byKey.set(key, enriched);
+        byKey.set(key, {
+          ...existing,
+          ...enriched,
+          openPrice: Number(enriched.openPrice ?? enriched.open_price) || existing.openPrice,
+          _resolvedState: resolvedState,
+        });
       }
     }
     return Array.from(byKey.values());
@@ -89,8 +115,12 @@ export default function TradeHistoryTable() {
     return true;
   });
 
-  const runningCount = tradeHistory.filter((t) => (t._resolvedState || normalizeTradeState(t)) === 'RUNNING').length;
-  const closedCount = tradeHistory.filter((t) => (t._resolvedState || normalizeTradeState(t)) === 'CLOSED').length;
+  const runningCount = tradeHistory.filter(
+    (t) => (t._resolvedState || normalizeTradeState(t)) === 'RUNNING'
+  ).length;
+  const closedCount = tradeHistory.filter(
+    (t) => (t._resolvedState || normalizeTradeState(t)) === 'CLOSED'
+  ).length;
 
   const totalPages = Math.max(1, Math.ceil(filteredTrades.length / itemsPerPage));
   const safePage = Math.min(currentPage, totalPages);
